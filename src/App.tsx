@@ -1,4 +1,5 @@
-import React, { useEffect, useReducer, useState } from 'react';
+import React, { useCallback, useEffect, useReducer, useState } from 'react';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { CheckpointDossier } from './components/CheckpointDossier';
 import { FormulaPlaybook } from './components/FormulaPlaybook';
 import { InteractiveCharts } from './components/InteractiveCharts';
@@ -8,6 +9,13 @@ import { SessionGate } from './components/SessionGate';
 import { TeacherConsole } from './components/TeacherConsole';
 import { TopBar, type AppTab } from './components/TopBar';
 import { getTierById } from './curriculum';
+import {
+  getAccountByNumber,
+  getActiveAccountNumber,
+  setActiveAccountNumber,
+  syncAccountState,
+  type StudentAccount,
+} from './state/accounts';
 import {
   clearPersistedState,
   createExportEnvelope,
@@ -19,21 +27,37 @@ import {
   type SimulatorState,
 } from './state/store';
 
+function loadInitialSession(): { activeAccountNumber: string | null; state: SimulatorState | null } {
+  const acctNum = getActiveAccountNumber();
+  if (acctNum) {
+    const acct = getAccountByNumber(acctNum);
+    if (acct) {
+      return { activeAccountNumber: acct.accountNumber, state: acct.state };
+    }
+    setActiveAccountNumber(null);
+  }
+  const guest = loadPersistedState();
+  return { activeAccountNumber: null, state: guest };
+}
+
 export const App: React.FC = () => {
   const [route, setRoute] = useState<'app' | 'teacher'>(() =>
     window.location.hash === '#/teacher' ? 'teacher' : 'app'
   );
-  const [sessionActive, setSessionActive] = useState<boolean>(() => Boolean(loadPersistedState()));
+  const initial = loadInitialSession();
+  const [activeAccountNumber, setActiveAcct] = useState<string | null>(initial.activeAccountNumber);
+  const [sessionActive, setSessionActive] = useState<boolean>(() => Boolean(initial.state));
   const [state, dispatch] = useReducer(
     simulatorReducer,
     undefined,
-    () => loadPersistedState() ?? createInitialState('FA26-DEMO-01')
+    () => initial.state ?? createInitialState('FA26-DEMO-01')
   );
   const [activeTab, setActiveTab] = useState<AppTab>('practice');
   const [selectedTierId, setSelectedTierId] = useState<number>(() => state.currentTier);
   const [selectedModuleId, setSelectedModuleId] = useState<string>(
     () => getTierById(state.currentTier).modules[0].id
   );
+  const [showChangePassword, setShowChangePassword] = useState(false);
   const [exportToast, setExportToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -43,10 +67,13 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (sessionActive) {
+    if (!sessionActive) return;
+    if (activeAccountNumber) {
+      syncAccountState(activeAccountNumber, state);
+    } else {
       savePersistedState(state);
     }
-  }, [state, sessionActive]);
+  }, [state, sessionActive, activeAccountNumber]);
 
   const handleOpenTeacher = () => {
     window.location.hash = '#/teacher';
@@ -58,7 +85,19 @@ export const App: React.FC = () => {
     setRoute('app');
   };
 
-  const handleStart = (studentCode: string) => {
+  const handleAccountLogin = (account: StudentAccount) => {
+    setActiveAccountNumber(account.accountNumber);
+    setActiveAcct(account.accountNumber);
+    dispatch({ type: 'LOAD_STATE', state: account.state });
+    setSelectedTierId(account.state.currentTier);
+    setSelectedModuleId(getTierById(account.state.currentTier).modules[0].id);
+    setSessionActive(true);
+    setActiveTab('practice');
+  };
+
+  const handleStartGuest = (studentCode: string) => {
+    setActiveAccountNumber(null);
+    setActiveAcct(null);
     const fresh = createInitialState(studentCode);
     dispatch({ type: 'LOAD_STATE', state: fresh });
     savePersistedState(fresh);
@@ -69,6 +108,8 @@ export const App: React.FC = () => {
   };
 
   const handleImport = (imported: SimulatorState) => {
+    setActiveAccountNumber(null);
+    setActiveAcct(null);
     dispatch({ type: 'LOAD_STATE', state: imported });
     savePersistedState(imported);
     setSelectedTierId(imported.currentTier);
@@ -78,7 +119,13 @@ export const App: React.FC = () => {
   };
 
   const handleSwitchSession = () => {
+    if (activeAccountNumber) {
+      syncAccountState(activeAccountNumber, state);
+    }
+    setActiveAccountNumber(null);
+    setActiveAcct(null);
     clearPersistedState();
+    setShowChangePassword(false);
     setSessionActive(false);
   };
 
@@ -86,6 +133,10 @@ export const App: React.FC = () => {
     setSelectedTierId(tierId);
     setSelectedModuleId(getTierById(tierId).modules[0].id);
   };
+
+  const handleAddTime = useCallback((moduleId: string, seconds: number) => {
+    dispatch({ type: 'ADD_MODULE_TIME', moduleId, seconds });
+  }, []);
 
   const handleExportSave = async () => {
     const envelope = await createExportEnvelope(state);
@@ -98,7 +149,6 @@ export const App: React.FC = () => {
     a.click();
     URL.revokeObjectURL(url);
 
-    // Also copy Base64 string silently if clipboard available
     try {
       await navigator.clipboard.writeText(encodeEnvelopeBase64(envelope));
     } catch {
@@ -116,7 +166,8 @@ export const App: React.FC = () => {
   if (!sessionActive) {
     return (
       <SessionGate
-        onStart={handleStart}
+        onAccountLogin={handleAccountLogin}
+        onStartGuest={handleStartGuest}
         onImport={handleImport}
         onOpenTeacher={handleOpenTeacher}
       />
@@ -132,9 +183,21 @@ export const App: React.FC = () => {
         onExportSave={handleExportSave}
         onOpenTeacher={handleOpenTeacher}
         onSwitchSession={handleSwitchSession}
+        onOpenChangePassword={activeAccountNumber ? () => setShowChangePassword(true) : undefined}
         selectedTierId={selectedTierId}
         onSelectTier={handleSelectTier}
       />
+
+      {showChangePassword && activeAccountNumber && (
+        <ChangePasswordModal
+          accountNumber={activeAccountNumber}
+          onClose={() => setShowChangePassword(false)}
+          onChanged={() => {
+            setExportToast('Password updated! Your account number stays locked.');
+            setTimeout(() => setExportToast(null), 4000);
+          }}
+        />
+      )}
 
       {exportToast && (
         <div className="no-print fixed bottom-4 right-4 z-40 bg-slate-900 text-emerald-300 text-xs font-mono px-4 py-2.5 rounded-lg shadow-lg border border-emerald-500/40">
@@ -149,9 +212,10 @@ export const App: React.FC = () => {
             selectedTierId={selectedTierId}
             selectedModuleId={selectedModuleId}
             onSelectModule={setSelectedModuleId}
-            onAttempt={(moduleId, isRoundingDrift) =>
-              dispatch({ type: 'LOG_ATTEMPT', moduleId, isRoundingDrift })
+            onAttempt={(details) =>
+              dispatch({ type: 'LOG_ATTEMPT', ...details })
             }
+            onAddTime={handleAddTime}
             onPracticeWin={(moduleId, problemIndex, mpEarned, label) =>
               dispatch({ type: 'RECORD_PRACTICE_WIN', moduleId, problemIndex, mpEarned, label })
             }

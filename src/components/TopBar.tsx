@@ -6,6 +6,7 @@ import {
   Calculator,
   Download,
   FileCheck2,
+  KeyRound,
   LineChart,
   LogOut,
   Shield,
@@ -24,6 +25,7 @@ interface TopBarProps {
   onExportSave: () => void;
   onOpenTeacher: () => void;
   onSwitchSession: () => void;
+  onOpenChangePassword?: () => void;
   selectedTierId: number;
   onSelectTier: (tierId: number) => void;
 }
@@ -43,6 +45,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportSave,
   onOpenTeacher,
   onSwitchSession,
+  onOpenChangePassword,
   selectedTierId,
   onSelectTier,
 }) => {
@@ -108,14 +111,25 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <Download className="w-3.5 h-3.5" />
                 Save
               </button>
+              {onOpenChangePassword && (
+                <button
+                  type="button"
+                  onClick={onOpenChangePassword}
+                  title="Change your password"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-amber-300" />
+                  Password
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenTeacher}
-                title="Teacher Verification Console"
+                title="Admin / Teacher Dashboard"
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer"
               >
                 <Shield className="w-3.5 h-3.5 text-sky-400" />
-                Teacher
+                Admin
               </button>
               <button
                 type="button"

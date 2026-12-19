@@ -21,7 +21,15 @@ interface PracticeArenaProps {
   selectedTierId: number;
   selectedModuleId: string;
   onSelectModule: (moduleId: string) => void;
-  onAttempt: (moduleId: string, isRoundingDrift: boolean) => void;
+  onAttempt: (details: {
+    moduleId: string;
+    problemIndex: number;
+    isRoundingDrift: boolean;
+    isCheckpointError?: boolean;
+    enteredValue?: string;
+    hint?: string;
+  }) => void;
+  onAddTime: (moduleId: string, seconds: number) => void;
   onPracticeWin: (moduleId: string, problemIndex: number, mpEarned: number, label: string) => void;
 }
 
@@ -31,6 +39,7 @@ export const PracticeArena: React.FC<PracticeArenaProps> = ({
   selectedModuleId,
   onSelectModule,
   onAttempt,
+  onAddTime,
   onPracticeWin,
 }) => {
   const tier = getTierById(selectedTierId);
@@ -62,6 +71,16 @@ export const PracticeArena: React.FC<PracticeArenaProps> = ({
     setProblemIndex(0);
   }, [activeModule.id]);
 
+  // Track active practice time spent on this skill (5-second ticks while tab visible)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        onAddTime(activeModule.id, 5);
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [activeModule.id, onAddTime]);
+
   const problem = useMemo(
     () => activeModule.generateProblem(state.studentCode, problemIndex),
     [activeModule, state.studentCode, problemIndex]
@@ -85,7 +104,14 @@ export const PracticeArena: React.FC<PracticeArenaProps> = ({
       const cpEval = evaluateSubmission(checkpointInput, problem.checkpointField.evaluation);
       setCheckpointResult(cpEval);
       if (cpEval.status === 'CONCEPTUAL_ERROR') {
-        onAttempt(activeModule.id, false);
+        onAttempt({
+          moduleId: activeModule.id,
+          problemIndex,
+          isRoundingDrift: false,
+          isCheckpointError: true,
+          enteredValue: checkpointInput.trim(),
+          hint: cpEval.hint,
+        });
         setEvalResult({
           status: 'CONCEPTUAL_ERROR',
           parsedInput: null,
@@ -110,7 +136,13 @@ export const PracticeArena: React.FC<PracticeArenaProps> = ({
         `Cleared ${problem.logEntryId} (${activeModule.title})`
       );
     } else {
-      onAttempt(activeModule.id, res.status === 'ROUNDING_DRIFT');
+      onAttempt({
+        moduleId: activeModule.id,
+        problemIndex,
+        isRoundingDrift: res.status === 'ROUNDING_DRIFT',
+        enteredValue: answerInput.trim(),
+        hint: res.hint,
+      });
     }
   };
 

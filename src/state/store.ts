@@ -9,11 +9,35 @@ export interface LedgerEntry {
   deltaMp: number;
 }
 
+export interface SkillErrorRecord {
+  timestamp: string;
+  problemIndex: number;
+  status: 'ROUNDING_DRIFT' | 'CONCEPTUAL_ERROR' | 'CHECKPOINT_ERROR';
+  enteredValue: string;
+  hint?: string;
+}
+
 export interface ModuleProgress {
   solvedIndices: number[]; // problemIndex values cleared with EXACT_MATCH
   stage2Cleared: boolean;
   attempts: number;
+  exactMatches: number;
   roundingDriftHits: number;
+  conceptualErrors: number;
+  checkpointErrors: number;
+  firstTrySolves: number;
+  problemAttemptCounts: Record<number, number>;
+  timeSpentSeconds: number;
+  lastAttemptAt?: string;
+  errorHistory: SkillErrorRecord[];
+}
+
+export interface LiveEventStat {
+  attempts: number;
+  wins: number;
+  misses: number;
+  totalPenaltyCents: number;
+  lastAttemptAt?: string;
 }
 
 export interface RefresherItem {
@@ -33,6 +57,8 @@ export interface SimulatorState {
   confirmedArtifacts: number[]; // artifact numbers 1..5
   refresherQueue: RefresherItem[];
   ledger: LedgerEntry[];
+  totalTimeSeconds: number;
+  liveEventStats: Record<string, LiveEventStat>;
   lastUpdated: string;
 }
 
@@ -44,6 +70,51 @@ export interface ExportEnvelope {
 }
 
 const STORAGE_KEY = 'ledger_to_launch_state_v1';
+
+export function createEmptyModuleProgress(): ModuleProgress {
+  return {
+    solvedIndices: [],
+    stage2Cleared: false,
+    attempts: 0,
+    exactMatches: 0,
+    roundingDriftHits: 0,
+    conceptualErrors: 0,
+    checkpointErrors: 0,
+    firstTrySolves: 0,
+    problemAttemptCounts: {},
+    timeSpentSeconds: 0,
+    errorHistory: [],
+  };
+}
+
+/** Normalize potentially older persisted ModuleProgress objects safely. */
+export function normalizeModuleProgress(raw?: Partial<ModuleProgress>): ModuleProgress {
+  return {
+    ...createEmptyModuleProgress(),
+    ...raw,
+    solvedIndices: raw?.solvedIndices ?? [],
+    problemAttemptCounts: raw?.problemAttemptCounts ?? {},
+    errorHistory: raw?.errorHistory ?? [],
+  };
+}
+
+/** Normalize potentially older persisted SimulatorState objects safely. */
+export function normalizeSimulatorState(raw: SimulatorState): SimulatorState {
+  const normalizedModules: Record<string, ModuleProgress> = {};
+  for (const [k, v] of Object.entries(raw.moduleProgress ?? {})) {
+    normalizedModules[k] = normalizeModuleProgress(v);
+  }
+  return {
+    ...raw,
+    moduleProgress: normalizedModules,
+    completedLiveEvents: raw.completedLiveEvents ?? [],
+    confirmedArtifacts: raw.confirmedArtifacts ?? [],
+    refresherQueue: raw.refresherQueue ?? [],
+    ledger: raw.ledger ?? [],
+    totalTimeSeconds: raw.totalTimeSeconds ?? 0,
+    liveEventStats: raw.liveEventStats ?? {},
+  };
+}
 
 export function createInitialState(studentCode: string): SimulatorState {
   const code = studentCode.trim().toUpperCase();
@@ -63,19 +134,30 @@ export function createInitialState(studentCode: string): SimulatorState {
         id: 'init-0',
         timestamp: now,
         category: 'system',
-        label: `Session initialized for anonymous code ${code} (Starting Checking Balance)`,
+        label: `Session initialized for account ${code} (Starting Checking Balance)`,
         deltaCashCents: 150000,
         deltaMp: 0,
       },
     ],
+    totalTimeSeconds: 0,
+    liveEventStats: {},
     lastUpdated: now,
   };
 }
 
 export type Action =
   | { type: 'LOAD_STATE'; state: SimulatorState }
-  | { type: 'LOG_ATTEMPT'; moduleId: string; isRoundingDrift: boolean }
+  | {
+      type: 'LOG_ATTEMPT';
+      moduleId: string;
+      isRoundingDrift: boolean;
+      problemIndex?: number;
+      isCheckpointError?: boolean;
+      enteredValue?: string;
+      hint?: string;
+    }
   | { type: 'RECORD_PRACTICE_WIN'; moduleId: string; problemIndex: number; mpEarned: number; label: string }
+  | { type: 'ADD_MODULE_TIME'; moduleId: string; seconds: number }
   | { type: 'RECORD_LIVE_WIN'; eventId: string; mpEarned: number; cashDeltaCents: number; label: string }
   | { type: 'RECORD_LIVE_MISS'; eventId: string; moduleId: string; penaltyCents: number; label: string }
   | { type: 'CONFIRM_ARTIFACT'; artifactNumber: number; nextTier?: number }
@@ -85,15 +167,29 @@ export function simulatorReducer(state: SimulatorState, action: Action): Simulat
   const now = new Date().toISOString();
   switch (action.type) {
     case 'LOAD_STATE':
-      return { ...action.state, lastUpdated: now };
+      return { ...normalizeSimulatorState(action.state), lastUpdated: now };
 
     case 'LOG_ATTEMPT': {
-      const prev = state.moduleProgress[action.moduleId] ?? {
-        solvedIndices: [],
-        stage2Cleared: false,
-        attempts: 0,
-        roundingDriftHits: 0,
-      };
+      const prev = normalizeModuleProgress(state.moduleProgress[action.moduleId]);
+      const pIdx = action.problemIndex ?? 0;
+      const prevCount = prev.problemAttemptCounts[pIdx] ?? 0;
+      const status: SkillErrorRecord['status'] = action.isCheckpointError
+        ? 'CHECKPOINT_ERROR'
+        : action.isRoundingDrift
+          ? 'ROUNDING_DRIFT'
+          : 'CONCEPTUAL_ERROR';
+
+      const newError: SkillErrorRecord | null =
+        action.enteredValue !== undefined
+          ? {
+              timestamp: now,
+              problemIndex: pIdx,
+              status,
+              enteredValue: action.enteredValue,
+              hint: action.hint,
+            }
+          : null;
+
       return {
         ...state,
         moduleProgress: {
@@ -101,7 +197,17 @@ export function simulatorReducer(state: SimulatorState, action: Action): Simulat
           [action.moduleId]: {
             ...prev,
             attempts: prev.attempts + 1,
-            roundingDriftHits: prev.roundingDriftHits + (action.isRoundingDrift ? 1 : 0),
+            roundingDriftHits: prev.roundingDriftHits + (action.isRoundingDrift && !action.isCheckpointError ? 1 : 0),
+            conceptualErrors: prev.conceptualErrors + (!action.isRoundingDrift && !action.isCheckpointError ? 1 : 0),
+            checkpointErrors: prev.checkpointErrors + (action.isCheckpointError ? 1 : 0),
+            problemAttemptCounts: {
+              ...prev.problemAttemptCounts,
+              [pIdx]: prevCount + 1,
+            },
+            lastAttemptAt: now,
+            errorHistory: newError
+              ? [newError, ...prev.errorHistory].slice(0, 25)
+              : prev.errorHistory,
           },
         },
         lastUpdated: now,
@@ -109,16 +215,13 @@ export function simulatorReducer(state: SimulatorState, action: Action): Simulat
     }
 
     case 'RECORD_PRACTICE_WIN': {
-      const prev = state.moduleProgress[action.moduleId] ?? {
-        solvedIndices: [],
-        stage2Cleared: false,
-        attempts: 0,
-        roundingDriftHits: 0,
-      };
+      const prev = normalizeModuleProgress(state.moduleProgress[action.moduleId]);
       const alreadySolved = prev.solvedIndices.includes(action.problemIndex);
       const solvedIndices = alreadySolved ? prev.solvedIndices : [...prev.solvedIndices, action.problemIndex];
       const stage2Cleared = prev.stage2Cleared || action.problemIndex >= 2;
       const mpAward = alreadySolved ? 0 : action.mpEarned;
+      const priorAttemptsOnProblem = prev.problemAttemptCounts[action.problemIndex] ?? 0;
+      const isFirstTry = !alreadySolved && priorAttemptsOnProblem === 0;
 
       // Advance any active refresher for this module
       const nextQueue = state.refresherQueue
@@ -153,6 +256,14 @@ export function simulatorReducer(state: SimulatorState, action: Action): Simulat
             ...prev,
             solvedIndices,
             stage2Cleared,
+            attempts: prev.attempts + 1,
+            exactMatches: prev.exactMatches + 1,
+            firstTrySolves: prev.firstTrySolves + (isFirstTry ? 1 : 0),
+            problemAttemptCounts: {
+              ...prev.problemAttemptCounts,
+              [action.problemIndex]: priorAttemptsOnProblem + 1,
+            },
+            lastAttemptAt: now,
           },
         },
         refresherQueue: nextQueue,
@@ -172,6 +283,24 @@ export function simulatorReducer(state: SimulatorState, action: Action): Simulat
       };
     }
 
+    case 'ADD_MODULE_TIME': {
+      const secs = Math.max(0, Math.round(action.seconds));
+      if (secs === 0) return state;
+      const prev = normalizeModuleProgress(state.moduleProgress[action.moduleId]);
+      return {
+        ...state,
+        totalTimeSeconds: (state.totalTimeSeconds ?? 0) + secs,
+        moduleProgress: {
+          ...state.moduleProgress,
+          [action.moduleId]: {
+            ...prev,
+            timeSpentSeconds: prev.timeSpentSeconds + secs,
+          },
+        },
+        lastUpdated: now,
+      };
+    }
+
     case 'RECORD_LIVE_WIN': {
       const alreadyDone = state.completedLiveEvents.includes(action.eventId);
       const cashDelta = alreadyDone ? 0 : action.cashDeltaCents;
@@ -179,6 +308,12 @@ export function simulatorReducer(state: SimulatorState, action: Action): Simulat
       const nextMp = state.masteryPoints + mpDelta;
       const autoUnlockTier6 = state.currentTier === 5 && nextMp >= 1100;
       const nextTier = autoUnlockTier6 ? 6 : state.currentTier;
+      const prevStat = state.liveEventStats?.[action.eventId] ?? {
+        attempts: 0,
+        wins: 0,
+        misses: 0,
+        totalPenaltyCents: 0,
+      };
       const extraLedger = autoUnlockTier6
         ? [
             {
@@ -198,6 +333,15 @@ export function simulatorReducer(state: SimulatorState, action: Action): Simulat
         cashCents: state.cashCents + cashDelta,
         netWorthCents: state.netWorthCents + cashDelta,
         completedLiveEvents: alreadyDone ? state.completedLiveEvents : [...state.completedLiveEvents, action.eventId],
+        liveEventStats: {
+          ...(state.liveEventStats ?? {}),
+          [action.eventId]: {
+            ...prevStat,
+            attempts: prevStat.attempts + 1,
+            wins: prevStat.wins + 1,
+            lastAttemptAt: now,
+          },
+        },
         ledger: [
           ...extraLedger,
           {
@@ -216,10 +360,26 @@ export function simulatorReducer(state: SimulatorState, action: Action): Simulat
 
     case 'RECORD_LIVE_MISS': {
       const hasRefresher = state.refresherQueue.some((r) => r.moduleId === action.moduleId);
+      const prevStat = state.liveEventStats?.[action.eventId] ?? {
+        attempts: 0,
+        wins: 0,
+        misses: 0,
+        totalPenaltyCents: 0,
+      };
       return {
         ...state,
         cashCents: state.cashCents - action.penaltyCents,
         netWorthCents: state.netWorthCents - action.penaltyCents,
+        liveEventStats: {
+          ...(state.liveEventStats ?? {}),
+          [action.eventId]: {
+            ...prevStat,
+            attempts: prevStat.attempts + 1,
+            misses: prevStat.misses + 1,
+            totalPenaltyCents: prevStat.totalPenaltyCents + action.penaltyCents,
+            lastAttemptAt: now,
+          },
+        },
         refresherQueue: hasRefresher
           ? state.refresherQueue
           : [
@@ -284,7 +444,7 @@ export function loadPersistedState(): SimulatorState | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SimulatorState;
     if (!parsed || typeof parsed.studentCode !== 'string') return null;
-    return parsed;
+    return normalizeSimulatorState(parsed);
   } catch {
     return null;
   }
@@ -341,5 +501,12 @@ export function encodeEnvelopeBase64(envelope: ExportEnvelope): string {
 
 export function decodeEnvelopeBase64(b64: string): ExportEnvelope {
   const json = decodeURIComponent(escape(atob(b64.trim())));
-  return JSON.parse(json) as ExportEnvelope;
+  return normalizeExportEnvelope(JSON.parse(json) as ExportEnvelope);
+}
+
+function normalizeExportEnvelope(env: ExportEnvelope): ExportEnvelope {
+  return {
+    ...env,
+    state: normalizeSimulatorState(env.state),
+  };
 }
