@@ -4,16 +4,23 @@ import {
   Calculator,
   Coins,
   Gamepad2,
+  Gavel,
   KeyRound,
   LogOut,
+  Shapes,
   ShoppingBag,
   Sigma,
   TrendingUp,
+  Trophy,
 } from 'lucide-react';
 import {
+  ALL_CURRENCY_CODES,
+  CURRENCY_META,
   apiGetPointsHistory,
+  formatMoney,
   type AppCatalogEntry,
   type AppId,
+  type CurrencyCode,
   type PlatformUser,
   type PointTransaction,
 } from '../api/client';
@@ -23,6 +30,7 @@ interface StudentHubProps {
   apps: AppCatalogEntry[];
   onLaunchApp: (appId: AppId) => void;
   onOpenStore: () => void;
+  onOpenMarket: () => void;
   onOpenChangePassword: () => void;
   onLogout: () => void;
 }
@@ -31,12 +39,14 @@ const APP_ICONS: Record<AppId, React.ComponentType<{ className?: string }>> = {
   'financial-algebra': Calculator,
   'algebra2-practice': Sigma,
   'game-24': Gamepad2,
+  'set-game': Shapes,
 };
 
 const APP_COLORS: Record<AppId, string> = {
   'financial-algebra': 'from-indigo-600 to-blue-700',
   'algebra2-practice': 'from-emerald-600 to-teal-700',
   'game-24': 'from-amber-500 to-orange-600',
+  'set-game': 'from-purple-600 to-fuchsia-700',
 };
 
 export const StudentHub: React.FC<StudentHubProps> = ({
@@ -44,6 +54,7 @@ export const StudentHub: React.FC<StudentHubProps> = ({
   apps,
   onLaunchApp,
   onOpenStore,
+  onOpenMarket,
   onOpenChangePassword,
   onLogout,
 }) => {
@@ -78,13 +89,28 @@ export const StudentHub: React.FC<StudentHubProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-2 bg-slate-800 border border-amber-500/40 rounded-lg px-3 py-1.5">
-              <Coins className="w-4 h-4 text-amber-400" />
-              <span className="text-xs font-bold tabular-nums text-amber-200">
-                {user.platformPoints} Platform Points
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 bg-slate-800 border border-amber-500/40 rounded-lg px-2.5 py-1.5">
+              <Coins className="w-3.5 h-3.5 text-amber-400" />
+              <span className="text-[11px] font-bold font-mono text-amber-200 flex items-center gap-2">
+                {ALL_CURRENCY_CODES.map((c) => (
+                  <span key={c}>{formatMoney(c, user.wallets?.[c] ?? 0)}</span>
+                ))}
               </span>
             </div>
+            {(user.ecHoldings?.trophies ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-900/60 border border-purple-400/40 text-xs font-bold text-purple-200">
+                <Trophy className="w-3.5 h-3.5 text-amber-300" /> {user.ecHoldings.trophies}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onOpenMarket}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold cursor-pointer"
+            >
+              <Gavel className="w-3.5 h-3.5" />
+              Market & Auctions
+            </button>
             <button
               type="button"
               onClick={onOpenStore}
@@ -125,7 +151,7 @@ export const StudentHub: React.FC<StudentHubProps> = ({
               No apps are turned on for your account yet. Ask your teacher to enable an app for your class.
             </div>
           ) : (
-            <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               {visibleApps.map((app) => {
                 const Icon = APP_ICONS[app.id] ?? Calculator;
                 const grad = APP_COLORS[app.id] ?? 'from-indigo-600 to-blue-700';
@@ -138,9 +164,14 @@ export const StudentHub: React.FC<StudentHubProps> = ({
                       <div className="p-2.5 rounded-xl bg-white/20">
                         <Icon className="w-6 h-6" />
                       </div>
-                      <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-bold">
-                        {app.badge}
-                      </span>
+                      <div className="flex flex-col items-end gap-1">
+                        <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-bold">
+                          {app.badge}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-black/20 text-[10px] font-mono font-bold">
+                          {app.currencySymbol} {app.currencyName}
+                        </span>
+                      </div>
                     </div>
                     <div className="p-5 flex-1 flex flex-col justify-between gap-4">
                       <div>
@@ -192,7 +223,8 @@ export const StudentHub: React.FC<StudentHubProps> = ({
                     }`}
                   >
                     {tx.delta_points >= 0 ? '+' : ''}
-                    {tx.delta_points} pts
+                    {CURRENCY_META[tx.currency_code as CurrencyCode]?.symbol ?? ''}
+                    {Math.round(Math.abs(tx.delta_points) * 100) / 100}
                   </span>
                 </div>
               ))}

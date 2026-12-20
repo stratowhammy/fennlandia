@@ -5,6 +5,7 @@ import {
   Coins,
   Download,
   FileSearch,
+  Gavel,
   KeyRound,
   LogOut,
   Plus,
@@ -19,12 +20,14 @@ import {
 import {
   apiAddClassAccounts,
   apiAdminOverview,
+  apiCreateAuction,
   apiCreateClass,
   apiCreateStoreItem,
   apiCreateTeachers,
   apiDeleteAccount,
   apiDeleteStoreItem,
   apiGetAccountAnalytics,
+  apiGetMarketOverview,
   apiGetPointRules,
   apiListClassAccounts,
   apiListClasses,
@@ -34,13 +37,18 @@ import {
   apiResetAccountPassword,
   apiResolveRedemption,
   apiSetUserAppOverride,
+  apiSettleAuction,
   apiUpdateClassApps,
   apiUpdatePointRules,
   apiUpdateStoreItem,
+  apiUpdateStudentEcCaps,
   downloadAuthenticatedCsv,
+  formatMoney,
   type AppCatalogEntry,
   type AppId,
   type ClassroomSummary,
+  type EcAuction,
+  type EcType,
   type ManagedStudentRow,
   type PlatformUser,
   type PointRule,
@@ -63,7 +71,7 @@ interface StaffDashboardProps {
   onLogout: () => void;
 }
 
-type StaffTab = 'classes' | 'analytics' | 'store' | 'answerKeys' | 'admin';
+type StaffTab = 'classes' | 'analytics' | 'store' | 'auctions' | 'answerKeys' | 'admin';
 
 export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   user,
@@ -83,8 +91,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [newClassSize, setNewClassSize] = useState(5);
   const [newClassPrefix, setNewClassPrefix] = useState('');
   const [newClassSequential, setNewClassSequential] = useState(true);
-  const [newClassApps, setNewClassApps] = useState<AppId[]>(['financial-algebra', 'algebra2-practice', 'game-24']);
+  const [newClassApps, setNewClassApps] = useState<AppId[]>(['financial-algebra', 'algebra2-practice', 'game-24', 'set-game']);
   const [addCount, setAddCount] = useState(1);
+
+  // Auctions & EC Caps state
+  const [auctions, setAuctions] = useState<EcAuction[]>([]);
+  const [newAucType, setNewAucType] = useState<EcType>('formative');
+  const [newAucQty, setNewAucQty] = useState(1);
 
   // Analytics
   const [analyticsAcctNum, setAnalyticsAcctNum] = useState('');
@@ -148,6 +161,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     setRedemptions(rRes.redemptions);
   };
 
+  const loadAuctions = async () => {
+    const mRes = await apiGetMarketOverview();
+    setAuctions(mRes.auctions);
+  };
+
   const loadAdmin = async () => {
     if (!isAdmin) return;
     const [ov, tRes, prRes] = await Promise.all([
@@ -166,6 +184,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   useEffect(() => {
     loadClasses().catch((e) => flash(e.message));
     loadStore().catch(() => {});
+    loadAuctions().catch(() => {});
     if (isAdmin) loadAdmin().catch(() => {});
   }, []);
 
@@ -376,6 +395,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               { id: 'classes' as const, label: 'Classes & Accounts', icon: Users },
               { id: 'analytics' as const, label: 'Student Progress', icon: BarChart3 },
               { id: 'store' as const, label: 'Classroom Store', icon: ShoppingBag },
+              { id: 'auctions' as const, label: 'Extra Credit Auctions', icon: Gavel },
               { id: 'answerKeys' as const, label: 'Answer Keys', icon: FileSearch },
               ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin Settings', icon: Settings }] : []),
             ].map(({ id, label, icon: Icon }) => (
@@ -939,6 +959,143 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   ))}
                 </div>
               )}
+            </section>
+          </div>
+        )}
+
+        {/* TAB 3B: EXTRA CREDIT AUCTIONS & CAPS */}
+        {activeTab === 'auctions' && (
+          <div className="space-y-4">
+            <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Gavel className="w-4 h-4 text-indigo-600" /> Open a New Extra Credit Auction
+              </h2>
+              <div className="flex flex-wrap items-end gap-2 text-xs">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Type</label>
+                  <select
+                    value={newAucType}
+                    onChange={(e) => setNewAucType(e.target.value as EcType)}
+                    className="rounded border border-slate-300 px-3 py-1.5 bg-white"
+                  >
+                    <option value="formative">Formative Extra Credit</option>
+                    <option value="summative">Summative Extra Credit</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Quantity</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={newAucQty}
+                    onChange={(e) => setNewAucQty(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-20 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await apiCreateAuction(newAucType, newAucQty);
+                      flash(`Opened ${newAucType} extra credit auction.`);
+                      await loadAuctions();
+                    } catch (err) {
+                      flash((err as Error).message);
+                    }
+                  }}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                >
+                  Open Auction
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {auctions.map((a) => (
+                  <div key={a.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-bold capitalize text-slate-900">
+                        {a.quantity} {a.ec_type} Extra Credit
+                      </span>{' '}
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        a.status === 'open' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
+                      }`}>
+                        {a.status}
+                      </span>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {a.highest_bidder && a.highest_bid_currency && a.highest_bid_amount
+                          ? `Highest bid: ${formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by #${a.highest_bidder}`
+                          : 'No bids yet'}
+                      </div>
+                    </div>
+                    {a.status === 'open' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await apiSettleAuction(a.id);
+                            flash(res.winner ? `Auction won by #${res.winner}!` : res.message ?? 'Auction settled.');
+                            await loadAuctions();
+                          } catch (err) {
+                            flash((err as Error).message);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                      >
+                        Close & Award Winner
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* Student Purchase Limits (Caps) */}
+            <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2">
+              <h2 className="text-sm font-bold text-slate-900">Student Extra Credit Purchase Limits</h2>
+              <p className="text-xs text-slate-500">Default limits: 100 Formative points, 20 Summative points.</p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-left">
+                      <th className="p-2 border border-slate-200">Account #</th>
+                      <th className="p-2 border border-slate-200">Formative Held / Limit</th>
+                      <th className="p-2 border border-slate-200">Summative Held / Limit</th>
+                      <th className="p-2 border border-slate-200 text-right">Update</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {classStudents.map((st) => (
+                      <tr key={st.accountNumber}>
+                        <td className="p-2 border border-slate-200 font-mono font-bold">#{st.accountNumber}</td>
+                        <td className="p-2 border border-slate-200">
+                          {st.ecHoldings?.formativeHeld ?? 0} held / limit {st.ecHoldings?.formativeCap ?? 100}
+                        </td>
+                        <td className="p-2 border border-slate-200">
+                          {st.ecHoldings?.summativeHeld ?? 0} held / limit {st.ecHoldings?.summativeCap ?? 20}
+                        </td>
+                        <td className="p-2 border border-slate-200 text-right">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const f = Number(window.prompt(`Formative limit for #${st.accountNumber}:`, String(st.ecHoldings?.formativeCap ?? 100)));
+                              const s = Number(window.prompt(`Summative limit for #${st.accountNumber}:`, String(st.ecHoldings?.summativeCap ?? 20)));
+                              if (!Number.isNaN(f) && !Number.isNaN(s) && f >= 0 && s >= 0) {
+                                await apiUpdateStudentEcCaps(st.accountNumber, f, s);
+                                await loadClasses(selectedClassId);
+                                flash(`Updated limits for #${st.accountNumber}.`);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-slate-300 hover:bg-slate-100 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Edit Limits
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
           </div>
         )}

@@ -9,12 +9,15 @@ import {
   setAuthToken,
   type AppCatalogEntry,
   type AppId,
+  type CurrencyCode,
   type PlatformUser,
 } from './api/client';
 import { Algebra2App } from './apps/algebra2/Algebra2App';
 import { Game24App } from './apps/game24/Game24App';
+import { SetGameApp } from './apps/setgame/SetGameApp';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { CheckpointDossier } from './components/CheckpointDossier';
+import { ExtraCreditMarket } from './components/ExtraCreditMarket';
 import { FormulaPlaybook } from './components/FormulaPlaybook';
 import { InteractiveCharts } from './components/InteractiveCharts';
 import { LiveSimulator } from './components/LiveSimulator';
@@ -34,7 +37,7 @@ import {
   type SimulatorState,
 } from './state/store';
 
-type StudentView = 'hub' | 'store' | AppId;
+type StudentView = 'hub' | 'store' | 'market' | AppId;
 
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
@@ -137,6 +140,21 @@ export const App: React.FC = () => {
 
   const handlePointsUpdated = useCallback((newPoints: number) => {
     setUser((prev) => (prev ? { ...prev, platformPoints: newPoints } : prev));
+    apiMe()
+      .then((res) => setUser(res.user))
+      .catch(() => {});
+  }, []);
+
+  const handleWalletsUpdated = useCallback((wallets: Record<CurrencyCode, number>, platformPoints?: number) => {
+    setUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            wallets,
+            platformPoints: platformPoints !== undefined ? platformPoints : prev.platformPoints,
+          }
+        : prev
+    );
   }, []);
 
   const handleAddTime = useCallback((moduleId: string, seconds: number) => {
@@ -202,10 +220,32 @@ export const App: React.FC = () => {
   if (studentView === 'store') {
     return (
       <StudentStore
-        platformPoints={user.platformPoints}
+        wallets={user.wallets ?? { phi: 0, alpha: 0, delta: 0, zeta: 0 }}
         classNameLabel={user.className}
-        onPointsUpdated={handlePointsUpdated}
+        onWalletsUpdated={handleWalletsUpdated}
         onBack={() => setStudentView('hub')}
+      />
+    );
+  }
+
+  // Student View: Extra Credit Market & Auctions
+  if (studentView === 'market') {
+    return (
+      <ExtraCreditMarket
+        onWalletsUpdated={handleWalletsUpdated}
+        onBack={() => setStudentView('hub')}
+      />
+    );
+  }
+
+  // Student View: Set Card Game
+  if (studentView === 'set-game') {
+    return (
+      <SetGameApp
+        accountNumber={user.accountNumber}
+        wallets={user.wallets ?? { phi: 0, alpha: 0, delta: 0, zeta: 0 }}
+        onBack={() => setStudentView('hub')}
+        onWalletsUpdated={handleWalletsUpdated}
       />
     );
   }
@@ -281,8 +321,8 @@ export const App: React.FC = () => {
                       try {
                         const ruleKey = problemIndex >= 2 ? 'fa_practice_stage2' : 'fa_practice_stage1';
                         const award = await apiAwardPoints('financial-algebra', ruleKey, label);
-                        handlePointsUpdated(award.platformPoints);
-                        flash(`+${award.awarded} Platform Points earned!`);
+                        handleWalletsUpdated(award.wallets, award.platformPoints);
+                        flash(`+φ${award.awarded} Phi earned!`);
                       } catch {
                         // Ignore
                       }
@@ -300,8 +340,8 @@ export const App: React.FC = () => {
                     if (!already) {
                       try {
                         const award = await apiAwardPoints('financial-algebra', 'fa_live_event', label);
-                        handlePointsUpdated(award.platformPoints);
-                        flash(`+${award.awarded} Platform Points earned!`);
+                        handleWalletsUpdated(award.wallets, award.platformPoints);
+                        flash(`+φ${award.awarded} Phi earned!`);
                       } catch {
                         // Ignore
                       }
@@ -359,6 +399,7 @@ export const App: React.FC = () => {
         apps={apps}
         onLaunchApp={(appId) => setStudentView(appId)}
         onOpenStore={() => setStudentView('store')}
+        onOpenMarket={() => setStudentView('market')}
         onOpenChangePassword={() => setShowChangePassword(true)}
         onLogout={handleLogout}
       />

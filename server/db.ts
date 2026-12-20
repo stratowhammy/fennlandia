@@ -8,13 +8,46 @@ const requireNode = createRequire(import.meta.url);
 const { DatabaseSync: DatabaseSyncCtor } = requireNode('node:sqlite') as typeof import('node:sqlite');
 
 export type UserRole = 'admin' | 'teacher' | 'student';
-export type AppId = 'financial-algebra' | 'algebra2-practice' | 'game-24';
+export type AppId = 'financial-algebra' | 'algebra2-practice' | 'game-24' | 'set-game';
+export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta';
 
 export const ALL_APP_IDS: readonly AppId[] = [
   'financial-algebra',
   'algebra2-practice',
   'game-24',
+  'set-game',
 ] as const;
+
+export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = ['phi', 'alpha', 'delta', 'zeta'] as const;
+
+export interface AppCurrencyMeta {
+  code: CurrencyCode;
+  appId: AppId;
+  name: string;
+  symbol: string;
+  initialRatePerFormative: number;
+}
+
+export const APP_CURRENCIES: readonly AppCurrencyMeta[] = [
+  { code: 'phi', appId: 'financial-algebra', name: 'Phi', symbol: 'φ', initialRatePerFormative: 50 },
+  { code: 'alpha', appId: 'algebra2-practice', name: 'Alpha', symbol: 'α', initialRatePerFormative: 40 },
+  { code: 'delta', appId: 'game-24', name: 'Delta', symbol: 'δ', initialRatePerFormative: 30 },
+  { code: 'zeta', appId: 'set-game', name: 'Zeta', symbol: 'ζ', initialRatePerFormative: 60 },
+] as const;
+
+export const CURRENCY_BY_APP: Record<AppId, AppCurrencyMeta> = {
+  'financial-algebra': APP_CURRENCIES[0],
+  'algebra2-practice': APP_CURRENCIES[1],
+  'game-24': APP_CURRENCIES[2],
+  'set-game': APP_CURRENCIES[3],
+};
+
+export const CURRENCY_BY_CODE: Record<CurrencyCode, AppCurrencyMeta> = {
+  phi: APP_CURRENCIES[0],
+  alpha: APP_CURRENCIES[1],
+  delta: APP_CURRENCIES[2],
+  zeta: APP_CURRENCIES[3],
+};
 
 export const APP_CATALOG: ReadonlyArray<{
   id: AppId;
@@ -22,6 +55,9 @@ export const APP_CATALOG: ReadonlyArray<{
   shortName: string;
   description: string;
   badge: string;
+  currencyCode: CurrencyCode;
+  currencyName: string;
+  currencySymbol: string;
 }> = [
   {
     id: 'financial-algebra',
@@ -29,6 +65,9 @@ export const APP_CATALOG: ReadonlyArray<{
     shortName: 'Financial Algebra',
     description: 'Six-tier career-to-business-owner simulator with paper proofs, 2026 taxes, loans, and quadratic profit modeling.',
     badge: '6 Tiers • 18 Skills',
+    currencyCode: 'phi',
+    currencyName: 'Phi',
+    currencySymbol: 'φ',
   },
   {
     id: 'algebra2-practice',
@@ -36,6 +75,9 @@ export const APP_CATALOG: ReadonlyArray<{
     shortName: 'Algebra 2 Practice',
     description: 'Step-by-step practice in quadratics, exponentials, logarithms, piecewise and rational functions, and systems of equations.',
     badge: '5 Topics',
+    currencyCode: 'alpha',
+    currencyName: 'Alpha',
+    currencySymbol: 'α',
   },
   {
     id: 'game-24',
@@ -43,6 +85,19 @@ export const APP_CATALOG: ReadonlyArray<{
     shortName: '24 Game',
     description: 'Fast-paced math game: use all 4 cards once with +, −, ×, and ÷ to make 24.',
     badge: 'Easy • Med • Hard',
+    currencyCode: 'delta',
+    currencyName: 'Delta',
+    currencySymbol: 'δ',
+  },
+  {
+    id: 'set-game',
+    name: 'Set Card Game',
+    shortName: 'Set',
+    description: 'Spot sets of 3 cards where every trait is all the same or all different. Play timed solo boards or live multiplayer rooms.',
+    badge: 'Solo & Live Rooms',
+    currencyCode: 'zeta',
+    currencyName: 'Zeta',
+    currencySymbol: 'ζ',
   },
 ];
 
@@ -64,6 +119,9 @@ export const DEFAULT_POINT_RULES: readonly DefaultPointRule[] = [
   { rule_key: 'g24_easy', app_id: 'game-24', label: '24 Game Solved (Easy)', description: 'Valid expression using all 4 cards once', points: 5 },
   { rule_key: 'g24_medium', app_id: 'game-24', label: '24 Game Solved (Medium)', description: 'Valid expression using all 4 cards once', points: 10 },
   { rule_key: 'g24_hard', app_id: 'game-24', label: '24 Game Solved (Hard)', description: 'Valid expression using all 4 cards once', points: 20 },
+  { rule_key: 'set_solo_win', app_id: 'set-game', label: 'Set Solo Competitive Base', description: 'Base bonus per valid set found in Competitive mode (plus time left)', points: 10 },
+  { rule_key: 'set_multi_set', app_id: 'set-game', label: 'Set Multiplayer Claim', description: 'Zeta earned per valid set claimed in a live room', points: 15 },
+  { rule_key: 'set_multi_trophy', app_id: 'set-game', label: 'Set Multiplayer Room Winner', description: 'Bonus Zeta awarded with a room trophy', points: 50 },
 ];
 
 const PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -115,6 +173,7 @@ export function createDatabase(dbPath?: string): DatabaseSync {
     db.exec('PRAGMA journal_mode = WAL;');
   }
   initSchema(db);
+  migrateSchema(db);
   seedDefaults(db);
   return db;
 }
@@ -170,7 +229,8 @@ function initSchema(db: DatabaseSync) {
       account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
       app_id TEXT NOT NULL,
       rule_key TEXT,
-      delta_points INTEGER NOT NULL,
+      currency_code TEXT NOT NULL DEFAULT 'phi',
+      delta_points REAL NOT NULL,
       reason TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
@@ -199,13 +259,103 @@ function initSchema(db: DatabaseSync) {
       item_id TEXT NOT NULL,
       item_title TEXT NOT NULL,
       cost_points INTEGER NOT NULL,
+      currency_code TEXT NOT NULL DEFAULT 'phi',
+      paid_amount REAL NOT NULL DEFAULT 0,
       student_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
       teacher_account_number TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('pending', 'fulfilled', 'cancelled')),
       created_at TEXT NOT NULL,
       resolved_at TEXT
     );
+
+    -- Multi-Currency Wallets & Exchange Rates
+    CREATE TABLE IF NOT EXISTS user_wallets (
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
+      balance REAL NOT NULL DEFAULT 0,
+      PRIMARY KEY (account_number, currency_code)
+    );
+
+    CREATE TABLE IF NOT EXISTS currency_rates (
+      currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
+      app_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      rate_per_formative REAL NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    -- Extra Credit Market, Holdings, Auctions & Bids
+    CREATE TABLE IF NOT EXISTS ec_market_state (
+      ec_type TEXT PRIMARY KEY CHECK (ec_type IN ('formative', 'summative')),
+      base_formative_units REAL NOT NULL,
+      market_multiplier REAL NOT NULL DEFAULT 1.0,
+      total_sold INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_price_history (
+      id TEXT PRIMARY KEY,
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      formative_value REAL NOT NULL,
+      event_label TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_ec_holdings (
+      account_number TEXT PRIMARY KEY REFERENCES users(account_number) ON DELETE CASCADE,
+      formative_held INTEGER NOT NULL DEFAULT 0,
+      summative_held INTEGER NOT NULL DEFAULT 0,
+      formative_purchased INTEGER NOT NULL DEFAULT 0,
+      summative_purchased INTEGER NOT NULL DEFAULT 0,
+      formative_cap INTEGER NOT NULL DEFAULT 100,
+      summative_cap INTEGER NOT NULL DEFAULT 20,
+      trophies INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_auctions (
+      id TEXT PRIMARY KEY,
+      teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      quantity INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL CHECK (status IN ('open', 'settled', 'cancelled')),
+      highest_bid_currency TEXT,
+      highest_bid_amount REAL,
+      highest_bid_formative_eq REAL,
+      highest_bidder TEXT,
+      created_at TEXT NOT NULL,
+      ends_at TEXT,
+      settled_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_bids (
+      id TEXT PRIMARY KEY,
+      auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
+      amount REAL NOT NULL,
+      formative_equivalent REAL NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
+}
+
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return rows.some((r) => r.name === column);
+}
+
+/** Safe additive migrations for existing SQLite databases. */
+function migrateSchema(db: DatabaseSync) {
+  if (!hasColumn(db, 'point_transactions', 'currency_code')) {
+    db.exec("ALTER TABLE point_transactions ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'phi';");
+  }
+  if (!hasColumn(db, 'store_redemptions', 'currency_code')) {
+    db.exec("ALTER TABLE store_redemptions ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'phi';");
+  }
+  if (!hasColumn(db, 'store_redemptions', 'paid_amount')) {
+    db.exec('ALTER TABLE store_redemptions ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0;');
+  }
 }
 
 function seedDefaults(db: DatabaseSync) {
@@ -220,6 +370,33 @@ function seedDefaults(db: DatabaseSync) {
     insertRule.run(r.rule_key, r.app_id, r.label, r.description, r.points);
   }
 
+  // Seed Greek-letter currencies & initial exchange rates per 1 Formative EC point
+  const insertCurrency = db.prepare(`
+    INSERT OR IGNORE INTO currency_rates (currency_code, app_id, name, symbol, rate_per_formative, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  for (const c of APP_CURRENCIES) {
+    insertCurrency.run(c.code, c.appId, c.name, c.symbol, c.initialRatePerFormative, now);
+  }
+
+  // Seed Extra Credit market state (Formative = 1.0 unit, Summative = 4.0 units)
+  const insertEc = db.prepare(`
+    INSERT OR IGNORE INTO ec_market_state (ec_type, base_formative_units, market_multiplier, total_sold, updated_at)
+    VALUES (?, ?, 1.0, 0, ?)
+  `);
+  insertEc.run('formative', 1.0, now);
+  insertEc.run('summative', 4.0, now);
+
+  const histCount = (db.prepare('SELECT COUNT(*) as c FROM ec_price_history').get() as { c: number }).c;
+  if (histCount === 0) {
+    const insHist = db.prepare(`
+      INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    insHist.run('hist-init-f', 'formative', 1.0, 'Opening Market', now);
+    insHist.run('hist-init-s', 'summative', 4.0, 'Opening Market', now);
+  }
+
   // Seed default Admin (900001 / Admin2026) and Teacher (800001 / Teach2026) if no users exist
   const countRow = db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number };
   if (countRow.c === 0) {
@@ -230,7 +407,7 @@ function seedDefaults(db: DatabaseSync) {
     insertUser.run('900001', 'admin', hashPassword('Admin2026'), 'Admin2026', null, 'system', now);
     insertUser.run('800001', 'teacher', hashPassword('Teach2026'), 'Teach2026', null, '900001', now);
 
-    // Starter class for Teacher 800001 with all 3 apps enabled
+    // Starter class for Teacher 800001 with all 4 apps enabled
     db.prepare(`
       INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at)
       VALUES (?, ?, ?, ?, ?)
@@ -249,6 +426,14 @@ function seedDefaults(db: DatabaseSync) {
     `);
     insertItem.run('item-hw-pass', '800001', 'Homework Late Pass', 'Turn in one practice assignment 24 hours late with zero penalty.', 100, null, now);
     insertItem.run('item-music-pass', '800001', 'Headphone Day Pass', 'Listen to music during independent Paper Audit Log work time.', 50, 20, now);
+
+    // Seed starter open auctions for Teacher 800001
+    const insAuction = db.prepare(`
+      INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at)
+      VALUES (?, '800001', ?, 1, 'open', ?)
+    `);
+    insAuction.run('auc-starter-form', 'formative', now);
+    insAuction.run('auc-starter-summ', 'summative', now);
   }
 }
 

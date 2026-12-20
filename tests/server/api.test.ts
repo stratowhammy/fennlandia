@@ -189,4 +189,108 @@ describe('Full-Stack Zero-PII Platform API (Express + SQLite)', () => {
     const meAfter = await req('/api/auth/me', { token: s1Token });
     expect((meAfter.json.user as { platformPoints: number }).platformPoints).toBe(12);
   });
+
+  it('supports multi-currency wallets, auctions, exchange, EC resale market dip, caps & Set multiplayer rooms', async () => {
+    const adminLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: { accountNumber: '900001', password: 'Admin2026' },
+    });
+    const adminToken = adminLogin.json.token as string;
+
+    const clsRes = await req('/api/classes', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'Market Test Class',
+        classSize: 1,
+        prefix: '2777',
+        sequential: true,
+        enabledApps: ['financial-algebra', 'algebra2-practice', 'game-24', 'set-game'],
+      },
+    });
+    const student = (clsRes.json.createdAccounts as Array<{ accountNumber: string; password: string }>)[0];
+    const sLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: { accountNumber: student.accountNumber, password: student.password },
+    });
+    const sToken = sLogin.json.token as string;
+
+    // Earn Zeta from solo Set game (competitive scoring: base + remaining seconds)
+    const soloRes = await req('/api/set/solo/score', {
+      method: 'POST',
+      token: sToken,
+      body: { secondsRemaining: 50, setsInBoard: 1 },
+    });
+    expect(soloRes.status).toBe(200);
+    expect((soloRes.json.wallets as Record<string, number>).zeta).toBeGreaterThanOrEqual(60);
+
+    // Exchange 12 Zeta -> Phi at live rate
+    const exRes = await req('/api/market/exchange', {
+      method: 'POST',
+      token: sToken,
+      body: { fromCurrency: 'zeta', toCurrency: 'phi', amount: 12 },
+    });
+    expect(exRes.status).toBe(200);
+    expect((exRes.json.wallets as Record<string, number>).phi).toBeGreaterThan(0);
+
+    // Admin opens Formative EC auction; student bids in Zeta; Admin settles
+    const aucRes = await req('/api/market/auctions', {
+      method: 'POST',
+      token: adminToken,
+      body: { ecType: 'formative', quantity: 1 },
+    });
+    expect(aucRes.status).toBe(201);
+    const auctionId = (aucRes.json.auction as { id: string }).id;
+
+    const bidRes = await req(`/api/market/auctions/${auctionId}/bid`, {
+      method: 'POST',
+      token: sToken,
+      body: { currencyCode: 'zeta', amount: 40 },
+    });
+    expect(bidRes.status).toBe(201);
+
+    const settleRes = await req(`/api/market/auctions/${auctionId}/settle`, {
+      method: 'POST',
+      token: adminToken,
+    });
+    expect(settleRes.status).toBe(200);
+    expect(settleRes.json.winner).toBe(student.accountNumber);
+
+    // Student sells 1 held Formative EC for Alpha -> market multiplier must dip slightly!
+    const beforeMkt = await req('/api/market/overview', { token: sToken });
+    const multBefore = (beforeMkt.json.ecMarket as { formative: { marketMultiplier: number } }).formative.marketMultiplier;
+
+    const sellRes = await req('/api/market/ec/sell', {
+      method: 'POST',
+      token: sToken,
+      body: { ecType: 'formative', quantity: 1, receiveCurrency: 'alpha' },
+    });
+    expect(sellRes.status).toBe(200);
+    expect(sellRes.json.newMarketMultiplier as number).toBeLessThan(multBefore);
+    expect((sellRes.json.wallets as Record<string, number>).alpha).toBeGreaterThan(0);
+
+    // Configurable EC caps (default 100 / 20 -> update to 150 / 30)
+    const capRes = await req(`/api/accounts/${student.accountNumber}/ec-caps`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { formativeCap: 150, summativeCap: 30 },
+    });
+    expect(capRes.status).toBe(200);
+    expect((capRes.json.holdings as { formativeCap: number; summativeCap: number }).formativeCap).toBe(150);
+    expect((capRes.json.holdings as { formativeCap: number; summativeCap: number }).summativeCap).toBe(30);
+
+    // Multiplayer Set room create -> start -> verify guaranteed valid set on table
+    const roomRes = await req('/api/set/rooms', {
+      method: 'POST',
+      token: sToken,
+      body: { name: 'Live Room', mode: 'timed_infinite', durationSeconds: 300, minTableSize: 18 },
+    });
+    expect(roomRes.status).toBe(201);
+    const room = roomRes.json.room as { id: string; tableCards: number[]; validSetsOnTable: number };
+    expect(room.tableCards.length).toBeGreaterThanOrEqual(18);
+    expect(room.validSetsOnTable).toBeGreaterThanOrEqual(1);
+
+    const startRes = await req(`/api/set/rooms/${room.id}/start`, { method: 'POST', token: sToken });
+    expect(startRes.status).toBe(200);
+  });
 });

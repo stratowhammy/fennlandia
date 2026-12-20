@@ -4,6 +4,8 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import {
   ALL_APP_IDS,
   APP_CATALOG,
+  CURRENCY_BY_APP,
+  CURRENCY_BY_CODE,
   escapeCsvCell,
   generateAlphanumericPassword,
   generateSessionToken,
@@ -13,8 +15,25 @@ import {
   isValidAlphanumericPassword,
   verifyPassword,
   type AppId,
+  type CurrencyCode,
   type UserRole,
 } from './db';
+import {
+  convertCurrency,
+  creditWallet,
+  debitWallet,
+  ensureUserHoldings,
+  exchangeCurrency,
+  getCurrencyRates,
+  getEcMarketPrices,
+  getWallets,
+  isValidCurrencyCode,
+  sellExtraCredit,
+  settleAuction,
+  toFormativeEquivalent,
+  type EcType,
+} from './market';
+import { createSetRoomManager, type SetRoomMode } from './setRooms';
 
 interface UserRow {
   account_number: string;
@@ -108,6 +127,8 @@ function sanitizeUser(db: DatabaseSync, user: UserRow) {
     className,
     teacherAccountNumber,
     platformPoints: user.platform_points,
+    wallets: getWallets(db, user.account_number),
+    ecHoldings: ensureUserHoldings(db, user.account_number),
     enabledApps,
     classApps,
     appOverrides: overrides,
@@ -121,6 +142,7 @@ function sanitizeUser(db: DatabaseSync, user: UserRow) {
 export function createApp(db: DatabaseSync) {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
+  const setRooms = createSetRoomManager(db);
 
   const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
@@ -490,6 +512,12 @@ export function createApp(db: DatabaseSync) {
                 bestStreak: parsed.bestStreak ?? 0,
                 updatedAt: p.updated_at,
               };
+            } else if (p.app_id === 'set-game') {
+              progressSummary[p.app_id] = {
+                soloSolved: parsed.soloSolved ?? 0,
+                bestStreak: parsed.bestStreak ?? 0,
+                updatedAt: p.updated_at,
+              };
             }
           } catch {
             // Skip malformed JSON
@@ -728,15 +756,18 @@ export function createApp(db: DatabaseSync) {
 
     const now = new Date().toISOString();
     const txId = `pt-${crypto.randomBytes(6).toString('hex')}`;
+    const currency = CURRENCY_BY_APP[appId as AppId];
+    const currencyCode: CurrencyCode = currency?.code ?? 'phi';
     if (rule.points > 0) {
       db.prepare('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?').run(
         rule.points,
         req.user!.account_number
       );
+      creditWallet(db, req.user!.account_number, currencyCode, rule.points);
       db.prepare(`
-        INSERT INTO point_transactions (id, account_number, app_id, rule_key, delta_points, reason, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(txId, req.user!.account_number, appId, ruleKey, rule.points, reason, now);
+        INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(txId, req.user!.account_number, appId, ruleKey, currencyCode, rule.points, reason, now);
     }
 
     const updated = db
@@ -744,6 +775,9 @@ export function createApp(db: DatabaseSync) {
       .get(req.user!.account_number) as { platform_points: number };
     res.json({
       awarded: rule.points,
+      currencyCode,
+      currencySymbol: CURRENCY_BY_CODE[currencyCode].symbol,
+      wallets: getWallets(db, req.user!.account_number),
       platformPoints: updated.platform_points,
     });
   });
@@ -754,6 +788,8 @@ export function createApp(db: DatabaseSync) {
       .all(req.user!.account_number);
     res.json({
       platformPoints: req.user!.platform_points,
+      wallets: getWallets(db, req.user!.account_number),
+      ecHoldings: ensureUserHoldings(db, req.user!.account_number),
       transactions: rows,
     });
   });
@@ -882,13 +918,34 @@ export function createApp(db: DatabaseSync) {
       return;
     }
 
-    // Atomic conditional point deduction
-    const deduct = db
-      .prepare('UPDATE users SET platform_points = platform_points - ? WHERE account_number = ? AND platform_points >= ?')
-      .run(item.cost_points, student.account_number, item.cost_points);
-    if (deduct.changes === 0) {
-      res.status(400).json({ error: 'Not enough Platform Points for this reward.' });
-      return;
+    const rawCurrency = req.body?.currencyCode;
+    const useWalletCurrency = typeof rawCurrency === 'string' && isValidCurrencyCode(rawCurrency);
+    let paidCurrency: CurrencyCode = 'phi';
+    let paidAmount = item.cost_points;
+
+    if (useWalletCurrency) {
+      paidCurrency = rawCurrency as CurrencyCode;
+      const rates = getCurrencyRates(db);
+      // Base store prices are denominated in Phi (φ); convert into chosen currency via live Formative EC pair rate
+      paidAmount = convertCurrency(rates, item.cost_points, 'phi', paidCurrency);
+      const deb = debitWallet(db, student.account_number, paidCurrency, paidAmount);
+      if (!deb.ok) {
+        res.status(400).json({ error: deb.error });
+        return;
+      }
+      db.prepare('UPDATE users SET platform_points = MAX(0, platform_points - ?) WHERE account_number = ?').run(
+        item.cost_points,
+        student.account_number
+      );
+    } else {
+      // Legacy fallback: atomic deduction from combined platform_points
+      const deduct = db
+        .prepare('UPDATE users SET platform_points = platform_points - ? WHERE account_number = ? AND platform_points >= ?')
+        .run(item.cost_points, student.account_number, item.cost_points);
+      if (deduct.changes === 0) {
+        res.status(400).json({ error: 'Not enough points for this reward.' });
+        return;
+      }
     }
 
     if (item.stock !== null) {
@@ -898,20 +955,25 @@ export function createApp(db: DatabaseSync) {
     const now = new Date().toISOString();
     const redemptionId = `rdm-${crypto.randomBytes(6).toString('hex')}`;
     db.prepare(`
-      INSERT INTO store_redemptions (id, item_id, item_title, cost_points, student_account_number, teacher_account_number, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(redemptionId, item.id, item.title, item.cost_points, student.account_number, item.teacher_account_number, now);
+      INSERT INTO store_redemptions (id, item_id, item_title, cost_points, currency_code, paid_amount, student_account_number, teacher_account_number, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    `).run(redemptionId, item.id, item.title, item.cost_points, paidCurrency, paidAmount, student.account_number, item.teacher_account_number, now);
 
+    const sym = CURRENCY_BY_CODE[paidCurrency].symbol;
     db.prepare(`
-      INSERT INTO point_transactions (id, account_number, app_id, rule_key, delta_points, reason, created_at)
-      VALUES (?, ?, 'store', NULL, ?, ?, ?)
-    `).run(`pt-${crypto.randomBytes(6).toString('hex')}`, student.account_number, -item.cost_points, `Redeemed: ${item.title}`, now);
+      INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+      VALUES (?, ?, 'store', NULL, ?, ?, ?, ?)
+    `).run(`pt-${crypto.randomBytes(6).toString('hex')}`, student.account_number, paidCurrency, -paidAmount, `Redeemed: ${item.title} (${sym}${paidAmount})`, now);
 
     const updatedUser = db
       .prepare('SELECT platform_points FROM users WHERE account_number = ?')
       .get(student.account_number) as { platform_points: number };
     const redemption = db.prepare('SELECT * FROM store_redemptions WHERE id = ?').get(redemptionId);
-    res.status(201).json({ redemption, platformPoints: updatedUser.platform_points });
+    res.status(201).json({
+      redemption,
+      platformPoints: updatedUser.platform_points,
+      wallets: getWallets(db, student.account_number),
+    });
   });
 
   app.get('/api/store/redemptions', requireAuth, (req: AuthedRequest, res) => {
@@ -965,25 +1027,324 @@ export function createApp(db: DatabaseSync) {
     db.prepare('UPDATE store_redemptions SET status = ?, resolved_at = ? WHERE id = ?').run(status, now, rdm.id);
 
     if (status === 'cancelled') {
-      // Refund Platform Points and restore stock if tracked
+      // Refund Platform Points, wallet currency (if paid via currency), and restore stock
       db.prepare('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?').run(
         rdm.cost_points,
         rdm.student_account_number
       );
+      const rdmFull = db
+        .prepare('SELECT currency_code, paid_amount FROM store_redemptions WHERE id = ?')
+        .get(rdm.id) as { currency_code?: string; paid_amount?: number };
+      if (rdmFull?.currency_code && isValidCurrencyCode(rdmFull.currency_code) && (rdmFull.paid_amount ?? 0) > 0) {
+        creditWallet(db, rdm.student_account_number, rdmFull.currency_code, rdmFull.paid_amount!);
+      }
       db.prepare('UPDATE store_items SET stock = stock + 1 WHERE id = ? AND stock IS NOT NULL').run(rdm.item_id);
       db.prepare(`
-        INSERT INTO point_transactions (id, account_number, app_id, rule_key, delta_points, reason, created_at)
-        VALUES (?, ?, 'store', NULL, ?, ?, ?)
+        INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+        VALUES (?, ?, 'store', NULL, ?, ?, ?, ?)
       `).run(
         `pt-${crypto.randomBytes(6).toString('hex')}`,
         rdm.student_account_number,
-        rdm.cost_points,
+        rdmFull?.currency_code ?? 'phi',
+        rdmFull?.paid_amount || rdm.cost_points,
         `Refunded: ${rdm.item_title}`,
         now
       );
     }
 
     res.json({ redemption: db.prepare('SELECT * FROM store_redemptions WHERE id = ?').get(rdm.id) });
+  });
+
+  // ---- Multi-Currency Extra Credit Market & Auctions ----
+  app.get('/api/market/overview', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { rates, ecMarket } = getEcMarketPrices(db);
+    const wallets = getWallets(db, user.account_number);
+    const holdings = ensureUserHoldings(db, user.account_number);
+
+    let auctions: unknown[] = [];
+    if (user.role === 'student' && user.class_id) {
+      const cls = db
+        .prepare('SELECT teacher_account_number FROM classes WHERE id = ?')
+        .get(user.class_id) as { teacher_account_number: string } | undefined;
+      if (cls) {
+        auctions = db
+          .prepare('SELECT * FROM ec_auctions WHERE teacher_account_number = ? ORDER BY created_at DESC LIMIT 30')
+          .all(cls.teacher_account_number);
+      }
+    } else if (user.role === 'teacher') {
+      auctions = db
+        .prepare('SELECT * FROM ec_auctions WHERE teacher_account_number = ? ORDER BY created_at DESC LIMIT 30')
+        .all(user.account_number);
+    } else {
+      auctions = db.prepare('SELECT * FROM ec_auctions ORDER BY created_at DESC LIMIT 50').all();
+    }
+
+    const priceHistory = db
+      .prepare('SELECT * FROM ec_price_history ORDER BY created_at DESC LIMIT 40')
+      .all()
+      .reverse();
+
+    res.json({
+      rates,
+      ecMarket,
+      wallets,
+      holdings,
+      auctions,
+      priceHistory,
+    });
+  });
+
+  app.post('/api/market/exchange', requireAuth, (req: AuthedRequest, res) => {
+    const fromCode = String(req.body?.fromCurrency ?? '');
+    const toCode = String(req.body?.toCurrency ?? '');
+    const amount = Number(req.body?.amount);
+    if (!isValidCurrencyCode(fromCode) || !isValidCurrencyCode(toCode)) {
+      res.status(400).json({ error: 'Invalid currency selected.' });
+      return;
+    }
+    const result = exchangeCurrency(db, req.user!.account_number, fromCode, toCode, amount);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/market/auctions', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+    const ecType: EcType = req.body?.ecType === 'summative' ? 'summative' : 'formative';
+    const quantity = Math.max(1, Math.min(20, Math.floor(Number(req.body?.quantity) || 1)));
+    const id = `auc-${crypto.randomBytes(5).toString('hex')}`;
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at)
+      VALUES (?, ?, ?, ?, 'open', ?)
+    `).run(id, req.user!.account_number, ecType, quantity, now);
+    res.status(201).json({ auction: db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(id) });
+  });
+
+  app.post('/api/market/auctions/:id/bid', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+    const auctionId = String(req.params.id);
+    const currencyCode = String(req.body?.currencyCode ?? '');
+    const amount = Math.round(Number(req.body?.amount) * 100) / 100;
+
+    if (!isValidCurrencyCode(currencyCode) || !Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Enter a positive bid amount and valid currency.' });
+      return;
+    }
+
+    const auction = db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(auctionId) as
+      | {
+          id: string;
+          teacher_account_number: string;
+          ec_type: EcType;
+          quantity: number;
+          status: string;
+          highest_bid_formative_eq: number | null;
+        }
+      | undefined;
+    if (!auction || auction.status !== 'open') {
+      res.status(404).json({ error: 'Auction is not open for bidding.' });
+      return;
+    }
+
+    // Check student extra credit purchase limit (cap)
+    const holdings = ensureUserHoldings(db, req.user!.account_number);
+    const purchased = auction.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
+    const cap = auction.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
+    if (purchased + auction.quantity > cap) {
+      res.status(400).json({ error: `You have reached your ${auction.ec_type} extra credit limit (${cap}).` });
+      return;
+    }
+
+    // Verify student has enough balance in chosen currency
+    const wallets = getWallets(db, req.user!.account_number);
+    if (wallets[currencyCode] + 0.0001 < amount) {
+      const sym = CURRENCY_BY_CODE[currencyCode].symbol;
+      res.status(400).json({ error: `Insufficient ${CURRENCY_BY_CODE[currencyCode].name} (${sym}) balance.` });
+      return;
+    }
+
+    const rates = getCurrencyRates(db);
+    const formativeEq = toFormativeEquivalent(rates, amount, currencyCode);
+    const currentHigh = auction.highest_bid_formative_eq ?? 0;
+    if (formativeEq <= currentHigh) {
+      res.status(400).json({
+        error: `Your bid must exceed the current highest bid (${currentHigh.toFixed(2)} Formative value).`,
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO ec_bids (id, auction_id, account_number, currency_code, amount, formative_equivalent, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(`bid-${crypto.randomBytes(5).toString('hex')}`, auctionId, req.user!.account_number, currencyCode, amount, formativeEq, now);
+
+    db.prepare(`
+      UPDATE ec_auctions
+      SET highest_bid_currency = ?, highest_bid_amount = ?, highest_bid_formative_eq = ?, highest_bidder = ?
+      WHERE id = ?
+    `).run(currencyCode, amount, formativeEq, req.user!.account_number, auctionId);
+
+    res.status(201).json({
+      auction: db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(auctionId),
+    });
+  });
+
+  app.post('/api/market/auctions/:id/settle', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+    const auctionId = String(req.params.id);
+    const auc = db.prepare('SELECT teacher_account_number FROM ec_auctions WHERE id = ?').get(auctionId) as
+      | { teacher_account_number: string }
+      | undefined;
+    if (!auc) {
+      res.status(404).json({ error: 'Auction not found.' });
+      return;
+    }
+    if (req.user!.role !== 'admin' && auc.teacher_account_number !== req.user!.account_number) {
+      res.status(403).json({ error: 'You do not manage this auction.' });
+      return;
+    }
+    const result = settleAuction(db, auctionId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/market/ec/sell', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+    const ecType: EcType = req.body?.ecType === 'summative' ? 'summative' : 'formative';
+    const quantity = Number(req.body?.quantity);
+    const receiveCurrency = String(req.body?.receiveCurrency ?? 'phi');
+    if (!isValidCurrencyCode(receiveCurrency)) {
+      res.status(400).json({ error: 'Invalid currency selected.' });
+      return;
+    }
+    const result = sellExtraCredit(db, req.user!.account_number, ecType, quantity, receiveCurrency);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.put('/api/accounts/:accountNumber/ec-caps', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+    const num = String(req.params.accountNumber);
+    const student = db.prepare('SELECT * FROM users WHERE account_number = ?').get(num) as UserRow | undefined;
+    if (!student || !canManageStudent(req.user!, student)) {
+      res.status(403).json({ error: 'Cannot update limits for this student.' });
+      return;
+    }
+    const cur = ensureUserHoldings(db, num);
+    const formativeCap = req.body?.formativeCap !== undefined ? Math.max(0, Math.floor(Number(req.body.formativeCap))) : cur.formativeCap;
+    const summativeCap = req.body?.summativeCap !== undefined ? Math.max(0, Math.floor(Number(req.body.summativeCap))) : cur.summativeCap;
+    db.prepare('UPDATE user_ec_holdings SET formative_cap = ?, summative_cap = ? WHERE account_number = ?').run(
+      formativeCap,
+      summativeCap,
+      num
+    );
+    res.json({ holdings: ensureUserHoldings(db, num) });
+  });
+
+  // ---- SET Card Game Multiplayer Rooms & Solo Competitive Scoring ----
+  app.get('/api/set/rooms', requireAuth, (_req, res) => {
+    res.json({ rooms: setRooms.listRooms() });
+  });
+
+  app.post('/api/set/rooms', requireAuth, (req: AuthedRequest, res) => {
+    const mode: SetRoomMode = req.body?.mode === 'single_deck' ? 'single_deck' : 'timed_infinite';
+    const room = setRooms.createRoom({
+      name: String(req.body?.name ?? 'Live Set Room'),
+      hostAccountNumber: req.user!.account_number,
+      mode,
+      durationSeconds: Number(req.body?.durationSeconds ?? 300),
+      minTableSize: Number(req.body?.minTableSize ?? 12),
+    });
+    res.status(201).json({ room: setRooms.serialize(room) });
+  });
+
+  app.get('/api/set/rooms/:id', requireAuth, (req, res) => {
+    const room = setRooms.getRoom(String(req.params.id));
+    if (!room) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+    res.json({ room: setRooms.serialize(room) });
+  });
+
+  app.post('/api/set/rooms/:id/join', requireAuth, (req: AuthedRequest, res) => {
+    const room = setRooms.joinRoom(String(req.params.id), req.user!.account_number);
+    if (!room) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+    res.json({ room: setRooms.serialize(room) });
+  });
+
+  app.post('/api/set/rooms/:id/start', requireAuth, (req: AuthedRequest, res) => {
+    const isStaff = req.user!.role === 'admin' || req.user!.role === 'teacher';
+    const result = setRooms.startRoom(String(req.params.id), req.user!.account_number, isStaff);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ room: setRooms.serialize(result.room) });
+  });
+
+  app.post('/api/set/rooms/:id/claim', requireAuth, (req: AuthedRequest, res) => {
+    const result = setRooms.claimSet(
+      String(req.params.id),
+      req.user!.account_number,
+      req.body?.cardIds
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({
+      valid: result.valid,
+      message: result.message,
+      zetaAwarded: result.zetaAwarded,
+      wallets: getWallets(db, req.user!.account_number),
+      room: setRooms.serialize(result.room),
+    });
+  });
+
+  app.post('/api/set/solo/score', requireAuth, (req: AuthedRequest, res) => {
+    const secondsRemaining = Math.max(0, Math.min(60, Math.round(Number(req.body?.secondsRemaining) || 0)));
+    const setsInBoard = Math.max(1, Math.min(3, Math.floor(Number(req.body?.setsInBoard) || 1)));
+    const baseRow = db.prepare("SELECT points FROM point_rules WHERE rule_key = 'set_solo_win'").get() as
+      | { points: number }
+      | undefined;
+    const basePts = baseRow?.points ?? 10;
+    const zetaAwarded = basePts + secondsRemaining;
+    const now = new Date().toISOString();
+
+    creditWallet(db, req.user!.account_number, 'zeta', zetaAwarded);
+    db.prepare('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?').run(
+      zetaAwarded,
+      req.user!.account_number
+    );
+    db.prepare(`
+      INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+      VALUES (?, ?, 'set-game', 'set_solo_win', 'zeta', ?, ?, ?)
+    `).run(
+      `pt-${crypto.randomBytes(6).toString('hex')}`,
+      req.user!.account_number,
+      zetaAwarded,
+      `Solo Set (${setsInBoard}-set board, ${secondsRemaining}s left)`,
+      now
+    );
+
+    const updated = db
+      .prepare('SELECT platform_points FROM users WHERE account_number = ?')
+      .get(req.user!.account_number) as { platform_points: number };
+    res.json({
+      zetaAwarded,
+      platformPoints: updated.platform_points,
+      wallets: getWallets(db, req.user!.account_number),
+    });
   });
 
   return app;

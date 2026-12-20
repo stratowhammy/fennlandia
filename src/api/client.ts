@@ -1,5 +1,32 @@
 export type UserRole = 'admin' | 'teacher' | 'student';
-export type AppId = 'financial-algebra' | 'algebra2-practice' | 'game-24';
+export type AppId = 'financial-algebra' | 'algebra2-practice' | 'game-24' | 'set-game';
+export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta';
+export type EcType = 'formative' | 'summative';
+
+export const CURRENCY_META: Record<CurrencyCode, { code: CurrencyCode; name: string; symbol: string; appId: AppId }> = {
+  phi: { code: 'phi', name: 'Phi', symbol: 'φ', appId: 'financial-algebra' },
+  alpha: { code: 'alpha', name: 'Alpha', symbol: 'α', appId: 'algebra2-practice' },
+  delta: { code: 'delta', name: 'Delta', symbol: 'δ', appId: 'game-24' },
+  zeta: { code: 'zeta', name: 'Zeta', symbol: 'ζ', appId: 'set-game' },
+};
+
+export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = ['phi', 'alpha', 'delta', 'zeta'];
+
+export function formatMoney(code: CurrencyCode, amount: number): string {
+  const sym = CURRENCY_META[code].symbol;
+  const rounded = Math.round(amount * 100) / 100;
+  return `${sym}${Number.isInteger(rounded) ? rounded : rounded.toFixed(2)}`;
+}
+
+export interface UserEcHoldings {
+  formativeHeld: number;
+  summativeHeld: number;
+  formativePurchased: number;
+  summativePurchased: number;
+  formativeCap: number;
+  summativeCap: number;
+  trophies: number;
+}
 
 export interface AppCatalogEntry {
   id: AppId;
@@ -7,6 +34,9 @@ export interface AppCatalogEntry {
   shortName: string;
   description: string;
   badge: string;
+  currencyCode: CurrencyCode;
+  currencyName: string;
+  currencySymbol: string;
 }
 
 export interface PlatformUser {
@@ -16,6 +46,8 @@ export interface PlatformUser {
   className: string | null;
   teacherAccountNumber: string | null;
   platformPoints: number;
+  wallets: Record<CurrencyCode, number>;
+  ecHoldings: UserEcHoldings;
   enabledApps: AppId[];
   classApps: AppId[];
   appOverrides: Record<string, boolean>;
@@ -52,9 +84,77 @@ export interface PointTransaction {
   account_number: string;
   app_id: string;
   rule_key: string | null;
+  currency_code: CurrencyCode;
   delta_points: number;
   reason: string;
   created_at: string;
+}
+
+export interface CurrencyRate {
+  currency_code: CurrencyCode;
+  app_id: AppId;
+  name: string;
+  symbol: string;
+  rate_per_formative: number;
+  updated_at: string;
+}
+
+export interface EcMarketEntry {
+  ecType: EcType;
+  baseFormativeUnits: number;
+  marketMultiplier: number;
+  formativeValue: number;
+  totalSold: number;
+  prices: Record<CurrencyCode, number>;
+  updatedAt: string;
+}
+
+export interface EcAuction {
+  id: string;
+  teacher_account_number: string;
+  ec_type: EcType;
+  quantity: number;
+  status: 'open' | 'settled' | 'cancelled';
+  highest_bid_currency: CurrencyCode | null;
+  highest_bid_amount: number | null;
+  highest_bid_formative_eq: number | null;
+  highest_bidder: string | null;
+  created_at: string;
+  settled_at: string | null;
+}
+
+export interface EcPriceHistoryRow {
+  id: string;
+  ec_type: EcType;
+  formative_value: number;
+  event_label: string;
+  created_at: string;
+}
+
+export interface SetRoomSummary {
+  id: string;
+  name: string;
+  hostAccountNumber: string;
+  mode: 'timed_infinite' | 'single_deck';
+  durationSeconds: number;
+  minTableSize: number;
+  status: 'lobby' | 'playing' | 'finished';
+  tableCards: number[];
+  deckRemaining: number | null;
+  validSetsOnTable: number;
+  players: Array<{
+    accountNumber: string;
+    setsFound: number;
+    wrongClaims: number;
+    zetaEarned: number;
+    joinedAt: string;
+  }>;
+  startedAt: string | null;
+  endsAt: string | null;
+  remainingSeconds: number | null;
+  winnerAccountNumbers: string[];
+  lastEvent: string;
+  createdAt: string;
 }
 
 export interface StoreItem {
@@ -263,13 +363,18 @@ export const apiSaveAppState = (appId: AppId, state: unknown) =>
   });
 
 export const apiAwardPoints = (appId: AppId, ruleKey: string, reason: string) =>
-  apiFetch<{ awarded: number; platformPoints: number }>(`/api/apps/${appId}/award`, {
-    method: 'POST',
-    body: JSON.stringify({ ruleKey, reason }),
-  });
+  apiFetch<{ awarded: number; currencyCode: CurrencyCode; currencySymbol: string; wallets: Record<CurrencyCode, number>; platformPoints: number }>(
+    `/api/apps/${appId}/award`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ruleKey, reason }),
+    }
+  );
 
 export const apiGetPointsHistory = () =>
-  apiFetch<{ platformPoints: number; transactions: PointTransaction[] }>('/api/points/history');
+  apiFetch<{ platformPoints: number; wallets: Record<CurrencyCode, number>; ecHoldings: UserEcHoldings; transactions: PointTransaction[] }>(
+    '/api/points/history'
+  );
 
 // ---- Classroom Store ----
 export const apiListStoreItems = () =>
@@ -300,10 +405,100 @@ export const apiDeleteStoreItem = (itemId: string) =>
     method: 'DELETE',
   });
 
-export const apiRedeemStoreItem = (itemId: string) =>
-  apiFetch<{ redemption: StoreRedemption; platformPoints: number }>(
+export const apiRedeemStoreItem = (itemId: string, currencyCode?: CurrencyCode) =>
+  apiFetch<{ redemption: StoreRedemption; platformPoints: number; wallets: Record<CurrencyCode, number> }>(
     `/api/store/redeem/${encodeURIComponent(itemId)}`,
+    { method: 'POST', body: JSON.stringify(currencyCode ? { currencyCode } : {}) }
+  );
+
+// ---- Multi-Currency Extra Credit Market & Auctions ----
+export const apiGetMarketOverview = () =>
+  apiFetch<{
+    rates: CurrencyRate[];
+    ecMarket: Record<EcType, EcMarketEntry>;
+    wallets: Record<CurrencyCode, number>;
+    holdings: UserEcHoldings;
+    auctions: EcAuction[];
+    priceHistory: EcPriceHistoryRow[];
+  }>('/api/market/overview');
+
+export const apiExchangeCurrency = (fromCurrency: CurrencyCode, toCurrency: CurrencyCode, amount: number) =>
+  apiFetch<{ fromCode: CurrencyCode; toCode: CurrencyCode; spent: number; received: number; wallets: Record<CurrencyCode, number> }>(
+    '/api/market/exchange',
+    { method: 'POST', body: JSON.stringify({ fromCurrency, toCurrency, amount }) }
+  );
+
+export const apiCreateAuction = (ecType: EcType, quantity = 1) =>
+  apiFetch<{ auction: EcAuction }>('/api/market/auctions', {
+    method: 'POST',
+    body: JSON.stringify({ ecType, quantity }),
+  });
+
+export const apiPlaceBid = (auctionId: string, currencyCode: CurrencyCode, amount: number) =>
+  apiFetch<{ auction: EcAuction }>(`/api/market/auctions/${encodeURIComponent(auctionId)}/bid`, {
+    method: 'POST',
+    body: JSON.stringify({ currencyCode, amount }),
+  });
+
+export const apiSettleAuction = (auctionId: string) =>
+  apiFetch<{ status: string; winner?: string; paidCurrency?: CurrencyCode; paidAmount?: number; message?: string }>(
+    `/api/market/auctions/${encodeURIComponent(auctionId)}/settle`,
     { method: 'POST' }
+  );
+
+export const apiSellExtraCredit = (ecType: EcType, quantity: number, receiveCurrency: CurrencyCode) =>
+  apiFetch<{
+    payout: number;
+    receiveCurrency: CurrencyCode;
+    newMarketMultiplier: number;
+    newFormativeValue: number;
+    wallets: Record<CurrencyCode, number>;
+    holdings: UserEcHoldings;
+  }>('/api/market/ec/sell', {
+    method: 'POST',
+    body: JSON.stringify({ ecType, quantity, receiveCurrency }),
+  });
+
+export const apiUpdateStudentEcCaps = (accountNumber: string, formativeCap: number, summativeCap: number) =>
+  apiFetch<{ holdings: UserEcHoldings }>(`/api/accounts/${encodeURIComponent(accountNumber)}/ec-caps`, {
+    method: 'PUT',
+    body: JSON.stringify({ formativeCap, summativeCap }),
+  });
+
+// ---- SET Card Game Rooms & Solo Scoring ----
+export const apiListSetRooms = () =>
+  apiFetch<{ rooms: SetRoomSummary[] }>('/api/set/rooms');
+
+export const apiCreateSetRoom = (payload: {
+  name: string;
+  mode: 'timed_infinite' | 'single_deck';
+  durationSeconds?: number;
+  minTableSize?: number;
+}) =>
+  apiFetch<{ room: SetRoomSummary }>('/api/set/rooms', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const apiGetSetRoom = (id: string) =>
+  apiFetch<{ room: SetRoomSummary }>(`/api/set/rooms/${encodeURIComponent(id)}`);
+
+export const apiJoinSetRoom = (id: string) =>
+  apiFetch<{ room: SetRoomSummary }>(`/api/set/rooms/${encodeURIComponent(id)}/join`, { method: 'POST' });
+
+export const apiStartSetRoom = (id: string) =>
+  apiFetch<{ room: SetRoomSummary }>(`/api/set/rooms/${encodeURIComponent(id)}/start`, { method: 'POST' });
+
+export const apiClaimSet = (id: string, cardIds: number[]) =>
+  apiFetch<{ valid: boolean; message: string; zetaAwarded: number; wallets: Record<CurrencyCode, number>; room: SetRoomSummary }>(
+    `/api/set/rooms/${encodeURIComponent(id)}/claim`,
+    { method: 'POST', body: JSON.stringify({ cardIds }) }
+  );
+
+export const apiScoreSoloSet = (secondsRemaining: number, setsInBoard: number) =>
+  apiFetch<{ zetaAwarded: number; platformPoints: number; wallets: Record<CurrencyCode, number> }>(
+    '/api/set/solo/score',
+    { method: 'POST', body: JSON.stringify({ secondsRemaining, setsInBoard }) }
   );
 
 export const apiListRedemptions = () =>

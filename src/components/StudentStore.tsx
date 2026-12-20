@@ -1,37 +1,51 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Coins, ShoppingBag } from 'lucide-react';
 import {
+  ALL_CURRENCY_CODES,
+  CURRENCY_META,
+  apiGetMarketOverview,
   apiListRedemptions,
   apiListStoreItems,
   apiRedeemStoreItem,
+  formatMoney,
+  type CurrencyCode,
+  type CurrencyRate,
   type StoreItem,
   type StoreRedemption,
 } from '../api/client';
 
 interface StudentStoreProps {
-  platformPoints: number;
+  wallets: Record<CurrencyCode, number>;
   classNameLabel: string | null;
-  onPointsUpdated: (newPoints: number) => void;
+  onWalletsUpdated: (wallets: Record<CurrencyCode, number>, platformPoints?: number) => void;
   onBack: () => void;
 }
 
 export const StudentStore: React.FC<StudentStoreProps> = ({
-  platformPoints,
+  wallets,
   classNameLabel,
-  onPointsUpdated,
+  onWalletsUpdated,
   onBack,
 }) => {
   const [items, setItems] = useState<StoreItem[]>([]);
   const [redemptions, setRedemptions] = useState<StoreRedemption[]>([]);
+  const [rates, setRates] = useState<CurrencyRate[]>([]);
+  const [payCurrency, setPayCurrency] = useState<CurrencyCode>('phi');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [itemRes, rdmRes] = await Promise.all([apiListStoreItems(), apiListRedemptions()]);
+      const [itemRes, rdmRes, mktRes] = await Promise.all([
+        apiListStoreItems(),
+        apiListRedemptions(),
+        apiGetMarketOverview(),
+      ]);
       setItems(itemRes.items);
       setRedemptions(rdmRes.redemptions);
+      setRates(mktRes.rates);
+      onWalletsUpdated(mktRes.wallets);
     } catch (err) {
       setMessage({ ok: false, text: (err as Error).message });
     } finally {
@@ -43,14 +57,21 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
     loadAll();
   }, []);
 
+  const convertFromPhi = (phiCost: number, to: CurrencyCode): number => {
+    if (to === 'phi') return phiCost;
+    const rPhi = rates.find((r) => r.currency_code === 'phi')?.rate_per_formative ?? 50;
+    const rTo = rates.find((r) => r.currency_code === to)?.rate_per_formative ?? 50;
+    return Math.round((phiCost / rPhi) * rTo * 100) / 100;
+  };
+
   const handleRedeem = async (item: StoreItem) => {
     setMessage(null);
     try {
-      const res = await apiRedeemStoreItem(item.id);
-      onPointsUpdated(res.platformPoints);
+      const res = await apiRedeemStoreItem(item.id, payCurrency);
+      onWalletsUpdated(res.wallets, res.platformPoints);
       setMessage({
         ok: true,
-        text: `Redeemed "${item.title}"! Your teacher will mark it fulfilled in class.`,
+        text: `Redeemed "${item.title}" using ${CURRENCY_META[payCurrency].name} (${CURRENCY_META[payCurrency].symbol})! Your teacher will mark it fulfilled in class.`,
       });
       loadAll();
     } catch (err) {
@@ -80,8 +101,10 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
           </div>
           <div className="inline-flex items-center gap-2 bg-slate-800 border border-amber-500/40 rounded-lg px-3 py-1.5">
             <Coins className="w-4 h-4 text-amber-400" />
-            <span className="text-xs font-bold tabular-nums text-amber-200">
-              {platformPoints} Points Available
+            <span className="text-[11px] font-bold font-mono text-amber-200 flex items-center gap-2">
+              {ALL_CURRENCY_CODES.map((c) => (
+                <span key={c}>{formatMoney(c, wallets[c] ?? 0)}</span>
+              ))}
             </span>
           </div>
         </div>
@@ -100,6 +123,26 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
           </div>
         )}
 
+        <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-slate-700">Pay With Currency (Auto-Converted at Live Rates):</span>
+          <div className="flex flex-wrap gap-1.5">
+            {ALL_CURRENCY_CODES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setPayCurrency(c)}
+                className={`px-3 py-1 rounded-full font-bold border cursor-pointer ${
+                  payCurrency === c
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-slate-50 text-slate-700 border-slate-300'
+                }`}
+              >
+                {CURRENCY_META[c].symbol} {CURRENCY_META[c].name} ({formatMoney(c, wallets[c] ?? 0)})
+              </button>
+            ))}
+          </div>
+        </div>
+
         <section>
           <h2 className="text-base font-bold text-slate-900 mb-3">Available Rewards</h2>
           {loading ? (
@@ -111,7 +154,8 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {items.map((item) => {
-                const canAfford = platformPoints >= item.cost_points;
+                const convertedCost = convertFromPhi(item.cost_points, payCurrency);
+                const canAfford = (wallets[payCurrency] ?? 0) + 0.0001 >= convertedCost;
                 const inStock = item.stock === null || item.stock > 0;
                 return (
                   <div
@@ -121,13 +165,13 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <h3 className="font-bold text-sm text-slate-900">{item.title}</h3>
-                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[11px] whitespace-nowrap">
-                          {item.cost_points} pts
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold font-mono text-[11px] whitespace-nowrap">
+                          {formatMoney(payCurrency, convertedCost)}
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 mt-1.5">{item.description}</p>
                       <div className="text-[11px] text-slate-500 mt-2">
-                        Stock: {item.stock === null ? 'Unlimited' : item.stock}
+                        Base: φ{item.cost_points} • Stock: {item.stock === null ? 'Unlimited' : item.stock}
                       </div>
                     </div>
 
@@ -141,7 +185,11 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
                           : 'bg-slate-200 text-slate-500 cursor-not-allowed'
                       }`}
                     >
-                      {!inStock ? 'Out of Stock' : canAfford ? 'Redeem Reward' : `Need ${item.cost_points - platformPoints} more pts`}
+                      {!inStock
+                        ? 'Out of Stock'
+                        : canAfford
+                          ? `Buy for ${formatMoney(payCurrency, convertedCost)}`
+                          : `Need more ${CURRENCY_META[payCurrency].name} (${CURRENCY_META[payCurrency].symbol})`}
                     </button>
                   </div>
                 );
@@ -160,7 +208,6 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
                 <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                   <div>
                     <span className="font-semibold text-slate-900">{r.item_title}</span>
-                    <span className="text-slate-500 ml-2">({r.cost_points} pts)</span>
                     <div className="text-[10px] text-slate-400">
                       {new Date(r.created_at).toLocaleString()}
                     </div>

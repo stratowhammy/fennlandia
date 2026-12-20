@@ -5,6 +5,7 @@ import { createApp } from './app';
 import { createDatabase } from './db';
 
 const PORT = Number(process.env.PORT ?? 3001);
+const HOST = process.env.HOST ?? '0.0.0.0';
 const db = createDatabase();
 const app = createApp(db);
 
@@ -17,8 +18,8 @@ if (fs.existsSync(distDir)) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`Platform API server listening on http://localhost:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`Platform API server listening on http://${HOST}:${PORT}`);
   console.log('Default seeded accounts (change passwords after login):');
   console.log('  Admin:   900001 / Admin2026');
   console.log('  Teacher: 800001 / Teach2026');

@@ -29,35 +29,52 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950 flex flex-col justify-center items-center p-6">
-      <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-5 bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
+    <div className="min-h-screen bg-gradient-to-br from-[#08222e] via-[#0c313f] to-[#11424e] flex flex-col justify-center items-center p-6">
+      <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-5 bg-white rounded-2xl shadow-2xl overflow-hidden border border-teal-900/20">
         {/* Left brand panel */}
-        <div className="md:col-span-2 bg-slate-900 text-white p-7 flex flex-col justify-between">
+        <div className="md:col-span-2 bg-gradient-to-b from-[#08222e] to-[#0e3947] text-white p-7 flex flex-col justify-between">
           <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-semibold mb-4">
-              <ShieldCheck className="w-3.5 h-3.5" />
+            <div className="flex items-center gap-3.5 mb-5">
+              <div className="w-14 h-14 rounded-2xl bg-white/95 p-1.5 shadow-md flex items-center justify-center shrink-0">
+                <img
+                  src="/fennlandia-logo.png"
+                  alt="Fennlandia logo"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+              <div>
+                <h1 className="text-2xl font-extrabold tracking-tight leading-none text-white">
+                  Fennlandia
+                </h1>
+                <div className="text-xs font-semibold text-amber-300/90 mt-1 tracking-wide">
+                  Classroom Math Suite
+                </div>
+              </div>
+            </div>
+
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-400/15 border border-teal-300/25 text-teal-200 text-xs font-semibold mb-4">
+              <ShieldCheck className="w-3.5 h-3.5 text-teal-300" />
               Private Classroom Platform
             </div>
-            <h1 className="text-3xl font-extrabold tracking-tight leading-tight">
-              Ledger to Launch Suite
-            </h1>
-            <p className="text-slate-300 text-sm mt-2">
+
+            <p className="text-slate-200 text-sm leading-relaxed">
               Three math apps under one roof: Financial Algebra Simulator, Algebra 2 Practice, and the 24 Game.
             </p>
-            <div className="mt-6 space-y-3 text-xs text-slate-300">
+
+            <div className="mt-6 space-y-3 text-xs text-slate-200/90">
               <div className="flex items-start gap-2.5">
-                <BookOpen className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                <BookOpen className="w-4 h-4 text-teal-300 shrink-0 mt-0.5" />
                 <span>Your progress is saved safely under your account number — never your name or email.</span>
               </div>
               <div className="flex items-start gap-2.5">
-                <GraduationCap className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <span>Earn Platform Points across all enabled apps and spend them in your teacher’s Classroom Store.</span>
+                <GraduationCap className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <span>Earn points across all enabled apps and spend them in your teacher’s Classroom Store.</span>
               </div>
             </div>
           </div>
 
-          <div className="mt-8 pt-4 border-t border-slate-700/70 text-[11px] text-slate-400 space-y-1">
-            <div className="font-semibold text-slate-300">Default Sign-In:</div>
+          <div className="mt-8 pt-4 border-t border-teal-700/50 text-[11px] text-teal-100/75 space-y-1">
+            <div className="font-semibold text-teal-100">Default Sign-In:</div>
             <div className="font-mono">Admin: 900001 / Admin2026</div>
             <div className="font-mono">Teacher: 800001 / Teach2026</div>
           </div>
@@ -65,7 +82,10 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
 
         {/* Right sign-in panel */}
         <div className="md:col-span-3 p-7 flex flex-col justify-center">
-          <h2 className="text-xl font-bold text-slate-900">Sign In to Your Account</h2>
+          <div className="mb-1 text-xs font-bold uppercase tracking-wider text-teal-700">
+            Welcome to Fennlandia
+          </div>
+          <h2 className="text-2xl font-extrabold text-slate-900">Sign In to Your Account</h2>
           <p className="text-sm text-slate-600 mt-1">
             Enter your <strong>account number</strong> and <strong>password</strong> to sign in.
           </p>
@@ -83,7 +103,7 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
                 placeholder="e.g., 482913"
                 value={accountNumber}
                 onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ''))}
-                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-base font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-base font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
                 required
               />
             </div>
@@ -100,7 +120,7 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
                   placeholder="Enter password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-base font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 pr-10 text-base font-mono focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
                   required
                 />
                 <button
@@ -123,14 +143,14 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-semibold py-2.5 text-sm shadow-sm transition cursor-pointer"
+              className="w-full rounded-lg bg-gradient-to-r from-[#0e4d5c] to-[#136c77] hover:from-[#0b3e4a] hover:to-[#0f5861] disabled:opacity-60 text-white font-semibold py-2.5 text-sm shadow-sm transition cursor-pointer"
             >
               {loading ? 'Signing In...' : 'Sign In →'}
             </button>
           </form>
 
           <p className="text-[11px] text-slate-500 mt-4">
-            You can change your password after signing in. Your numeric account number is permanently locked.
+            You can change your password after signing in. Your account number is permanently locked.
           </p>
         </div>
       </div>
