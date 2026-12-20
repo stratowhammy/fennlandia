@@ -170,6 +170,11 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 mt-1.5">{item.description}</p>
+                      {item.ec_type && item.auction_cycle_id && (
+                        <div className="mt-2 inline-block px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-800">
+                          Auction Retail (+25%) • Max 2 per cycle
+                        </div>
+                      )}
                       <div className="text-[11px] text-slate-500 mt-2">
                         Base: φ{item.cost_points} • Stock: {item.stock === null ? 'Unlimited' : item.stock}
                       </div>

@@ -351,6 +351,84 @@ export function sellExtraCredit(
   };
 }
 
+export const AUCTION_DURATION_MS = 10 * 60 * 1000; // 10 minutes
+export const AUTO_BID_INTERVAL_MS = 30 * 1000; // 30 seconds
+export const AUTO_BID_MULTIPLIER = 1.05; // +5% exact
+export const PODIUM_ALLOTMENTS = [5, 4, 3] as const; // 12 total EC points
+export const STORE_BASE_EC_STOCK = 20;
+export const STORE_RETAIL_MARKUP = 1.25; // +25% retail markup
+export const STORE_MAX_PER_CYCLE = 2;
+
+export function tickAuctions(db: DatabaseSync, nowMs: number = Date.now()) {
+  const openAuctions = db
+    .prepare("SELECT * FROM ec_auctions WHERE status = 'open'")
+    .all() as Array<{
+      id: string;
+      highest_bid_currency: CurrencyCode | null;
+      highest_bid_amount: number | null;
+      highest_bid_formative_eq: number | null;
+      next_auto_bid_at: string | null;
+      ends_at: string | null;
+    }>;
+
+  const settledIds: string[] = [];
+
+  for (const auc of openAuctions) {
+    const endsMs = auc.ends_at ? new Date(auc.ends_at).getTime() : Infinity;
+    let curAmount = auc.highest_bid_amount;
+    let curCurrency = auc.highest_bid_currency;
+    let curFormEq = auc.highest_bid_formative_eq;
+    let nextAutoMs = auc.next_auto_bid_at ? new Date(auc.next_auto_bid_at).getTime() : null;
+
+    // Trigger automated +5% bids every 30s after the latest bid until nowMs (or ends_at)
+    let guard = 0;
+    while (
+      nextAutoMs !== null &&
+      curAmount !== null &&
+      curCurrency !== null &&
+      curFormEq !== null &&
+      nextAutoMs <= Math.min(nowMs, endsMs) &&
+      guard < 40
+    ) {
+      guard++;
+      const newAmount = round2(curAmount * AUTO_BID_MULTIPLIER);
+      const newFormEq = Math.round(curFormEq * AUTO_BID_MULTIPLIER * 10000) / 10000;
+      const bidTime = new Date(nextAutoMs).toISOString();
+      const newNextMs = nextAutoMs + AUTO_BID_INTERVAL_MS;
+
+      db.prepare(`
+        INSERT INTO ec_bids (id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at)
+        VALUES (?, ?, 'AUTO-BOT', ?, ?, ?, 1, ?)
+      `).run(
+        `bid-auto-${crypto.randomBytes(5).toString('hex')}`,
+        auc.id,
+        curCurrency,
+        newAmount,
+        newFormEq,
+        bidTime
+      );
+
+      db.prepare(`
+        UPDATE ec_auctions
+        SET highest_bid_currency = ?, highest_bid_amount = ?, highest_bid_formative_eq = ?, highest_bidder = 'AUTO-BOT', next_auto_bid_at = ?
+        WHERE id = ?
+      `).run(curCurrency, newAmount, newFormEq, new Date(newNextMs).toISOString(), auc.id);
+
+      curAmount = newAmount;
+      curFormEq = newFormEq;
+      nextAutoMs = newNextMs;
+    }
+
+    // Auto-close auction when 10-minute timer expires
+    if (nowMs >= endsMs) {
+      const res = settleAuction(db, auc.id);
+      if (res.ok) settledIds.push(auc.id);
+    }
+  }
+
+  return settledIds;
+}
+
 export function settleAuction(db: DatabaseSync, auctionId: string) {
   const auction = db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(auctionId) as
     | {
@@ -359,10 +437,6 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
         ec_type: EcType;
         quantity: number;
         status: string;
-        highest_bid_currency: CurrencyCode | null;
-        highest_bid_amount: number | null;
-        highest_bid_formative_eq: number | null;
-        highest_bidder: string | null;
       }
     | undefined;
 
@@ -370,68 +444,185 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
   if (auction.status !== 'open') return { ok: false as const, error: 'Auction is already closed.' };
 
   const now = new Date().toISOString();
-  if (!auction.highest_bidder || !auction.highest_bid_currency || !auction.highest_bid_amount) {
+  const allBids = db
+    .prepare('SELECT * FROM ec_bids WHERE auction_id = ? ORDER BY formative_equivalent DESC, created_at ASC')
+    .all(auctionId) as Array<{
+      id: string;
+      account_number: string;
+      currency_code: CurrencyCode;
+      amount: number;
+      formative_equivalent: number;
+      is_automated: number;
+      created_at: string;
+    }>;
+
+  if (allBids.length === 0) {
     db.prepare("UPDATE ec_auctions SET status = 'cancelled', settled_at = ? WHERE id = ?").run(now, auctionId);
     return { ok: true as const, status: 'cancelled' as const, message: 'No bids placed — auction closed.' };
   }
 
-  const holdings = ensureUserHoldings(db, auction.highest_bidder);
-  const purchased = auction.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
-  const cap = auction.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
-  if (purchased + auction.quantity > cap) {
-    db.prepare("UPDATE ec_auctions SET status = 'cancelled', settled_at = ? WHERE id = ?").run(now, auctionId);
-    return { ok: false as const, error: `Highest bidder (#${auction.highest_bidder}) reached their ${auction.ec_type} limit (${cap}).` };
+  // Closing price = average of the highest 3 bids (or all bids if fewer than 3)
+  const top3ForPrice = allBids.slice(0, 3);
+  const closingPriceFormative =
+    Math.round(
+      (top3ForPrice.reduce((sum, b) => sum + b.formative_equivalent, 0) / top3ForPrice.length) * 10000
+    ) / 10000;
+  const retailPriceFormative = Math.round(closingPriceFormative * STORE_RETAIL_MARKUP * 10000) / 10000;
+
+  const rates = getCurrencyRates(db);
+  const phiRate = getRateFor(rates, 'phi');
+  const retailCostPhi = Math.max(1, Math.round(retailPriceFormative * phiRate));
+
+  // Assign top 3 podium slots: 1st = up to 5, 2nd = up to 4, 3rd = up to 3 (12 EC pool total)
+  // Human bidders hold at most 1 podium slot (their highest bid); automated bids send max allotment to store
+  const seenHumans = new Set<string>();
+  let storeExtraStock = 0;
+  const winners: Array<{
+    accountNumber: string;
+    rank: number;
+    maxAllotment: number;
+    mandatoryBought: number;
+    isAutomated: boolean;
+  }> = [];
+
+  const podiumCandidates: typeof allBids = [];
+  for (const b of allBids) {
+    if (podiumCandidates.length >= 3) break;
+    if (b.is_automated === 1) {
+      podiumCandidates.push(b);
+    } else if (!seenHumans.has(b.account_number)) {
+      seenHumans.add(b.account_number);
+      podiumCandidates.push(b);
+    }
   }
 
-  const deb = debitWallet(db, auction.highest_bidder, auction.highest_bid_currency, auction.highest_bid_amount);
-  if (!deb.ok) {
-    db.prepare("UPDATE ec_auctions SET status = 'cancelled', settled_at = ? WHERE id = ?").run(now, auctionId);
-    return { ok: false as const, error: `Highest bidder (#${auction.highest_bidder}) no longer has enough balance.` };
+  for (let i = 0; i < 3; i++) {
+    const rank = i + 1;
+    const maxAllotment = PODIUM_ALLOTMENTS[i];
+    const bid = podiumCandidates[i];
+
+    if (!bid || bid.is_automated === 1) {
+      // Unfilled slot OR automated bid win -> full allotment goes straight to store inventory
+      storeExtraStock += maxAllotment;
+      if (bid?.is_automated === 1) {
+        winners.push({
+          accountNumber: 'AUTO-BOT',
+          rank,
+          maxAllotment,
+          mandatoryBought: maxAllotment,
+          isAutomated: true,
+        });
+      }
+      continue;
+    }
+
+    // Human winner: obligated to purchase 1 EC point immediately at closing price
+    const curCode = bid.currency_code;
+    const unitCostInBidCurrency = round2(closingPriceFormative * getRateFor(rates, curCode));
+    const holdings = ensureUserHoldings(db, bid.account_number);
+    const purchased = auction.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
+    const cap = auction.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
+
+    let mandatoryBought = 0;
+    if (purchased + 1 <= cap) {
+      const deb = debitWallet(db, bid.account_number, curCode, unitCostInBidCurrency);
+      if (deb.ok) {
+        mandatoryBought = 1;
+        if (auction.ec_type === 'formative') {
+          db.prepare(
+            'UPDATE user_ec_holdings SET formative_held = formative_held + 1, formative_purchased = formative_purchased + 1 WHERE account_number = ?'
+          ).run(bid.account_number);
+        } else {
+          db.prepare(
+            'UPDATE user_ec_holdings SET summative_held = summative_held + 1, summative_purchased = summative_purchased + 1 WHERE account_number = ?'
+          ).run(bid.account_number);
+        }
+        const sym = CURRENCY_BY_CODE[curCode].symbol;
+        db.prepare(`
+          INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+          VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)
+        `).run(
+          `pt-${crypto.randomBytes(6).toString('hex')}`,
+          bid.account_number,
+          curCode,
+          -unitCostInBidCurrency,
+          `Auction Rank #${rank} mandatory 1 ${auction.ec_type} EC (${sym}${unitCostInBidCurrency})`,
+          now
+        );
+      } else {
+        // Fallback: if wallet cannot cover even 1, release slot to store
+        storeExtraStock += maxAllotment;
+      }
+    } else {
+      storeExtraStock += maxAllotment;
+    }
+
+    if (mandatoryBought === 1) {
+      db.prepare(`
+        INSERT INTO ec_auction_allotments (id, auction_id, account_number, ec_type, rank, max_allotment, purchased_count, unit_price_formative, default_currency, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'open', ?)
+      `).run(
+        `allot-${crypto.randomBytes(5).toString('hex')}`,
+        auctionId,
+        bid.account_number,
+        auction.ec_type,
+        rank,
+        maxAllotment,
+        closingPriceFormative,
+        curCode,
+        now
+      );
+      winners.push({
+        accountNumber: bid.account_number,
+        rank,
+        maxAllotment,
+        mandatoryBought: 1,
+        isAutomated: false,
+      });
+    }
   }
 
-  // Grant extra credit holding + increment lifetime purchased count
-  if (auction.ec_type === 'formative') {
-    db.prepare(
-      'UPDATE user_ec_holdings SET formative_held = formative_held + ?, formative_purchased = formative_purchased + ? WHERE account_number = ?'
-    ).run(auction.quantity, auction.quantity, auction.highest_bidder);
-  } else {
-    db.prepare(
-      'UPDATE user_ec_holdings SET summative_held = summative_held + ?, summative_purchased = summative_purchased + ? WHERE account_number = ?'
-    ).run(auction.quantity, auction.quantity, auction.highest_bidder);
-  }
-
-  db.prepare("UPDATE ec_auctions SET status = 'settled', settled_at = ? WHERE id = ?").run(now, auctionId);
-
-  // Record wallet deduction transaction
-  const sym = CURRENCY_BY_CODE[auction.highest_bid_currency].symbol;
+  // Create Classroom Store item with remaining overflow + 20 base points at +25% retail markup
+  const totalStoreStock = STORE_BASE_EC_STOCK + storeExtraStock;
+  const storeItemId = `item-ec-${crypto.randomBytes(5).toString('hex')}`;
+  const label = auction.ec_type === 'formative' ? 'Formative' : 'Summative';
   db.prepare(`
-    INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-    VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)
+    INSERT INTO store_items (id, teacher_account_number, title, description, cost_points, stock, active, ec_type, auction_cycle_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
   `).run(
-    `pt-${crypto.randomBytes(6).toString('hex')}`,
-    auction.highest_bidder,
-    auction.highest_bid_currency,
-    -auction.highest_bid_amount,
-    `Won auction: ${auction.quantity} ${auction.ec_type} EC (${sym}${auction.highest_bid_amount})`,
+    storeItemId,
+    auction.teacher_account_number,
+    `${label} Extra Credit Point (Auction Retail)`,
+    `Retail extra credit from auction cycle (+25% above closing average). Max ${STORE_MAX_PER_CYCLE} per student this cycle.`,
+    retailCostPhi,
+    totalStoreStock,
+    auction.ec_type,
+    auctionId,
     now
   );
 
-  // Update market exchange rate when a Formative EC auction settles
-  const perUnitBid = auction.highest_bid_amount / auction.quantity;
-  if (auction.ec_type === 'formative') {
+  // Close auction
+  db.prepare(`
+    UPDATE ec_auctions
+    SET status = 'settled', closing_price_formative = ?, retail_price_formative = ?, store_item_id = ?, next_auto_bid_at = NULL, settled_at = ?
+    WHERE id = ?
+  `).run(closingPriceFormative, retailPriceFormative, storeItemId, now, auctionId);
+
+  // Update currency rate from the top winning bid if Formative auction
+  const topBid = allBids[0];
+  if (auction.ec_type === 'formative' && topBid) {
     const curRate = db
       .prepare('SELECT rate_per_formative FROM currency_rates WHERE currency_code = ?')
-      .get(auction.highest_bid_currency) as { rate_per_formative: number };
-    // Smoothly adjust exchange rate (70% new auction discovery, 30% prior rate)
-    const nextRate = Math.max(1, round2(perUnitBid * 0.7 + curRate.rate_per_formative * 0.3));
+      .get(topBid.currency_code) as { rate_per_formative: number };
+    const nextRate = Math.max(1, round2(topBid.amount * 0.7 + curRate.rate_per_formative * 0.3));
     db.prepare('UPDATE currency_rates SET rate_per_formative = ?, updated_at = ? WHERE currency_code = ?').run(
       nextRate,
       now,
-      auction.highest_bid_currency
+      topBid.currency_code
     );
   }
 
-  // Slight appreciation on winning auctions (capped reasonably)
+  // Record market price history
   const curEc = db
     .prepare('SELECT base_formative_units, market_multiplier FROM ec_market_state WHERE ec_type = ?')
     .get(auction.ec_type) as { base_formative_units: number; market_multiplier: number };
@@ -442,25 +633,154 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
     now,
     auction.ec_type
   );
-  const nextFv = Math.round(curEc.base_formative_units * nextMult * 10000) / 10000;
   db.prepare(`
     INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
     VALUES (?, ?, ?, ?, ?)
   `).run(
     `hist-${crypto.randomBytes(6).toString('hex')}`,
     auction.ec_type,
-    nextFv,
-    `Auction won by #${auction.highest_bidder} (${sym}${auction.highest_bid_amount})`,
+    Math.round(closingPriceFormative * 100) / 100,
+    `Auction closed (avg top 3 = ${closingPriceFormative.toFixed(2)}, store +${totalStoreStock})`,
     now
   );
 
   return {
     ok: true as const,
     status: 'settled' as const,
-    winner: auction.highest_bidder,
-    paidCurrency: auction.highest_bid_currency,
-    paidAmount: auction.highest_bid_amount,
-    ecType: auction.ec_type,
-    quantity: auction.quantity,
+    closingPriceFormative,
+    retailPriceFormative,
+    storeItemId,
+    storeStockAdded: totalStoreStock,
+    winners,
+    winner: winners.find((w) => w.rank === 1 && !w.isAutomated)?.accountNumber,
   };
+}
+
+export function buyAuctionAllotment(
+  db: DatabaseSync,
+  allotmentId: string,
+  accountNumber: string,
+  quantity: number,
+  currencyCode: CurrencyCode
+) {
+  const qty = Math.floor(quantity);
+  if (!Number.isFinite(qty) || qty < 1) {
+    return { ok: false as const, error: 'Enter a whole number of extra credit points (1 or more).' };
+  }
+
+  const allot = db
+    .prepare('SELECT * FROM ec_auction_allotments WHERE id = ? AND account_number = ?')
+    .get(allotmentId, accountNumber) as
+    | {
+        id: string;
+        auction_id: string;
+        ec_type: EcType;
+        rank: number;
+        max_allotment: number;
+        purchased_count: number;
+        unit_price_formative: number;
+        status: string;
+      }
+    | undefined;
+
+  if (!allot || allot.status !== 'open') {
+    return { ok: false as const, error: 'Allotment is closed or not found.' };
+  }
+
+  const remaining = allot.max_allotment - allot.purchased_count;
+  if (qty > remaining) {
+    return { ok: false as const, error: `You can buy at most ${remaining} more point(s) from this allotment.` };
+  }
+
+  const holdings = ensureUserHoldings(db, accountNumber);
+  const purchased = allot.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
+  const cap = allot.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
+  if (purchased + qty > cap) {
+    return { ok: false as const, error: `This would exceed your ${allot.ec_type} limit (${cap}).` };
+  }
+
+  const rates = getCurrencyRates(db);
+  const totalCost = round2(allot.unit_price_formative * qty * getRateFor(rates, currencyCode));
+  const deb = debitWallet(db, accountNumber, currencyCode, totalCost);
+  if (!deb.ok) return { ok: false as const, error: deb.error };
+
+  if (allot.ec_type === 'formative') {
+    db.prepare(
+      'UPDATE user_ec_holdings SET formative_held = formative_held + ?, formative_purchased = formative_purchased + ? WHERE account_number = ?'
+    ).run(qty, qty, accountNumber);
+  } else {
+    db.prepare(
+      'UPDATE user_ec_holdings SET summative_held = summative_held + ?, summative_purchased = summative_purchased + ? WHERE account_number = ?'
+    ).run(qty, qty, accountNumber);
+  }
+
+  const nextPurchased = allot.purchased_count + qty;
+  const nextStatus = nextPurchased >= allot.max_allotment ? 'completed' : 'open';
+  db.prepare('UPDATE ec_auction_allotments SET purchased_count = ?, status = ? WHERE id = ?').run(
+    nextPurchased,
+    nextStatus,
+    allot.id
+  );
+
+  const sym = CURRENCY_BY_CODE[currencyCode].symbol;
+  db.prepare(`
+    INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+    VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)
+  `).run(
+    `pt-${crypto.randomBytes(6).toString('hex')}`,
+    accountNumber,
+    currencyCode,
+    -totalCost,
+    `Auction Rank #${allot.rank} optional ${qty} ${allot.ec_type} EC (${sym}${totalCost})`,
+    new Date().toISOString()
+  );
+
+  return {
+    ok: true as const,
+    purchased: qty,
+    totalCost,
+    currencyCode,
+    remaining: allot.max_allotment - nextPurchased,
+    wallets: getWallets(db, accountNumber),
+    holdings: ensureUserHoldings(db, accountNumber),
+  };
+}
+
+export function finishAuctionAllotment(
+  db: DatabaseSync,
+  allotmentId: string,
+  accountNumber: string
+) {
+  const allot = db
+    .prepare('SELECT * FROM ec_auction_allotments WHERE id = ? AND account_number = ?')
+    .get(allotmentId, accountNumber) as
+    | {
+        id: string;
+        auction_id: string;
+        max_allotment: number;
+        purchased_count: number;
+        status: string;
+      }
+    | undefined;
+
+  if (!allot || allot.status !== 'open') {
+    return { ok: false as const, error: 'Allotment is already closed.' };
+  }
+
+  const unused = Math.max(0, allot.max_allotment - allot.purchased_count);
+  db.prepare("UPDATE ec_auction_allotments SET status = 'completed' WHERE id = ?").run(allot.id);
+
+  if (unused > 0) {
+    const auc = db.prepare('SELECT store_item_id FROM ec_auctions WHERE id = ?').get(allot.auction_id) as
+      | { store_item_id: string | null }
+      | undefined;
+    if (auc?.store_item_id) {
+      db.prepare('UPDATE store_items SET stock = stock + ? WHERE id = ? AND stock IS NOT NULL').run(
+        unused,
+        auc.store_item_id
+      );
+    }
+  }
+
+  return { ok: true as const, releasedToStore: unused };
 }

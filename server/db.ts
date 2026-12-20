@@ -251,6 +251,8 @@ function initSchema(db: DatabaseSync) {
       cost_points INTEGER NOT NULL CHECK (cost_points >= 1),
       stock INTEGER,
       active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+      ec_type TEXT,
+      auction_cycle_id TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -317,12 +319,16 @@ function initSchema(db: DatabaseSync) {
       id TEXT PRIMARY KEY,
       teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
       ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
-      quantity INTEGER NOT NULL DEFAULT 1,
+      quantity INTEGER NOT NULL DEFAULT 12,
       status TEXT NOT NULL CHECK (status IN ('open', 'settled', 'cancelled')),
       highest_bid_currency TEXT,
       highest_bid_amount REAL,
       highest_bid_formative_eq REAL,
       highest_bidder TEXT,
+      next_auto_bid_at TEXT,
+      closing_price_formative REAL,
+      retail_price_formative REAL,
+      store_item_id TEXT,
       created_at TEXT NOT NULL,
       ends_at TEXT,
       settled_at TEXT
@@ -331,11 +337,33 @@ function initSchema(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS ec_bids (
       id TEXT PRIMARY KEY,
       auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
-      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      account_number TEXT NOT NULL,
       currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
       amount REAL NOT NULL,
       formative_equivalent REAL NOT NULL,
+      is_automated INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_auction_allotments (
+      id TEXT PRIMARY KEY,
+      auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      rank INTEGER NOT NULL CHECK (rank IN (1, 2, 3)),
+      max_allotment INTEGER NOT NULL,
+      purchased_count INTEGER NOT NULL DEFAULT 0,
+      unit_price_formative REAL NOT NULL,
+      default_currency TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'completed')),
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_store_cycle_purchases (
+      auction_cycle_id TEXT NOT NULL,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      quantity_bought INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (auction_cycle_id, account_number)
     );
   `);
 }
@@ -355,6 +383,47 @@ function migrateSchema(db: DatabaseSync) {
   }
   if (!hasColumn(db, 'store_redemptions', 'paid_amount')) {
     db.exec('ALTER TABLE store_redemptions ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0;');
+  }
+  if (!hasColumn(db, 'store_items', 'ec_type')) {
+    db.exec('ALTER TABLE store_items ADD COLUMN ec_type TEXT;');
+  }
+  if (!hasColumn(db, 'store_items', 'auction_cycle_id')) {
+    db.exec('ALTER TABLE store_items ADD COLUMN auction_cycle_id TEXT;');
+  }
+  if (!hasColumn(db, 'ec_auctions', 'next_auto_bid_at')) {
+    db.exec('ALTER TABLE ec_auctions ADD COLUMN next_auto_bid_at TEXT;');
+  }
+  if (!hasColumn(db, 'ec_auctions', 'closing_price_formative')) {
+    db.exec('ALTER TABLE ec_auctions ADD COLUMN closing_price_formative REAL;');
+  }
+  if (!hasColumn(db, 'ec_auctions', 'retail_price_formative')) {
+    db.exec('ALTER TABLE ec_auctions ADD COLUMN retail_price_formative REAL;');
+  }
+  if (!hasColumn(db, 'ec_auctions', 'store_item_id')) {
+    db.exec('ALTER TABLE ec_auctions ADD COLUMN store_item_id TEXT;');
+  }
+  if (!hasColumn(db, 'ec_bids', 'is_automated')) {
+    db.exec('ALTER TABLE ec_bids ADD COLUMN is_automated INTEGER NOT NULL DEFAULT 0;');
+  }
+  // Ensure existing ec_bids tables without FK conflict allow AUTO-BOT (recreate only if old FK exists)
+  const fkInfo = db.prepare('PRAGMA foreign_key_list(ec_bids)').all() as Array<{ table: string }>;
+  if (fkInfo.some((f) => f.table === 'users')) {
+    db.exec(`
+      CREATE TABLE ec_bids_new (
+        id TEXT PRIMARY KEY,
+        auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
+        account_number TEXT NOT NULL,
+        currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
+        amount REAL NOT NULL,
+        formative_equivalent REAL NOT NULL,
+        is_automated INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO ec_bids_new (id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at)
+      SELECT id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at FROM ec_bids;
+      DROP TABLE ec_bids;
+      ALTER TABLE ec_bids_new RENAME TO ec_bids;
+    `);
   }
 }
 
@@ -427,13 +496,14 @@ function seedDefaults(db: DatabaseSync) {
     insertItem.run('item-hw-pass', '800001', 'Homework Late Pass', 'Turn in one practice assignment 24 hours late with zero penalty.', 100, null, now);
     insertItem.run('item-music-pass', '800001', 'Headphone Day Pass', 'Listen to music during independent Paper Audit Log work time.', 50, 20, now);
 
-    // Seed starter open auctions for Teacher 800001
+    // Seed starter open auctions for Teacher 800001 (10-minute window, 12 EC points pool)
+    const endsAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
     const insAuction = db.prepare(`
-      INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at)
-      VALUES (?, '800001', ?, 1, 'open', ?)
+      INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at, ends_at)
+      VALUES (?, '800001', ?, 12, 'open', ?, ?)
     `);
-    insAuction.run('auc-starter-form', 'formative', now);
-    insAuction.run('auc-starter-summ', 'summative', now);
+    insAuction.run('auc-starter-form', 'formative', now, endsAt);
+    insAuction.run('auc-starter-summ', 'summative', now, endsAt);
   }
 }
 

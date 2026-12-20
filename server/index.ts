@@ -3,11 +3,21 @@ import path from 'node:path';
 import express from 'express';
 import { createApp } from './app';
 import { createDatabase } from './db';
+import { tickAuctions } from './market';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const HOST = process.env.HOST ?? '0.0.0.0';
 const db = createDatabase();
 const app = createApp(db);
+
+// Run 1-second auction ticker for 30s +5% auto-bids and 10m auto-close
+setInterval(() => {
+  try {
+    tickAuctions(db);
+  } catch (err) {
+    console.error('Auction ticker error:', err);
+  }
+}, 1000);
 
 // Serve built frontend in production when dist/ exists
 const distDir = path.join(process.cwd(), 'dist');

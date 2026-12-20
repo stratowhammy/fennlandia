@@ -20,7 +20,9 @@ import {
 import {
   ALL_CURRENCY_CODES,
   CURRENCY_META,
+  apiBuyAllotment,
   apiExchangeCurrency,
+  apiFinishAllotment,
   apiGetMarketOverview,
   apiPlaceBid,
   apiSellExtraCredit,
@@ -28,6 +30,7 @@ import {
   type CurrencyCode,
   type CurrencyRate,
   type EcAuction,
+  type EcAuctionAllotment,
   type EcMarketEntry,
   type EcPriceHistoryRow,
   type EcType,
@@ -48,8 +51,14 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
   const [wallets, setWallets] = useState<Record<CurrencyCode, number>>({ phi: 0, alpha: 0, delta: 0, zeta: 0 });
   const [holdings, setHoldings] = useState<UserEcHoldings | null>(null);
   const [auctions, setAuctions] = useState<EcAuction[]>([]);
+  const [allotments, setAllotments] = useState<EcAuctionAllotment[]>([]);
   const [priceHistory, setPriceHistory] = useState<EcPriceHistoryRow[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Winner allotment purchase controls
+  const [allotQty, setAllotQty] = useState<Record<string, number>>({});
+  const [allotCurrency, setAllotCurrency] = useState<Record<string, CurrencyCode>>({});
 
   // Bid state
   const [bidCurrency, setBidCurrency] = useState<Record<string, CurrencyCode>>({});
@@ -78,6 +87,7 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
       setWallets(res.wallets);
       setHoldings(res.holdings);
       setAuctions(res.auctions);
+      setAllotments(res.allotments ?? []);
       setPriceHistory(res.priceHistory);
       onWalletsUpdated(res.wallets);
     } catch (err) {
@@ -87,7 +97,21 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
 
   useEffect(() => {
     loadMarket();
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const poll = window.setInterval(() => loadMarket(), 3000);
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(poll);
+    };
   }, []);
+
+  const formatCountdown = (iso: string | null): string => {
+    if (!iso) return '—';
+    const diff = Math.max(0, Math.ceil((new Date(iso).getTime() - nowMs) / 1000));
+    const m = Math.floor(diff / 60);
+    const s = diff % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
 
   const handleBid = async (auction: EcAuction) => {
     const cur = bidCurrency[auction.id] ?? 'phi';
@@ -210,7 +234,7 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
           {/* Open Auctions */}
           <section className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-              <Gavel className="w-4 h-4 text-indigo-600" /> Extra Credit Auctions
+              <Gavel className="w-4 h-4 text-indigo-600" /> Extra Credit Auctions (10-min Window • 12 pts Pool)
             </h2>
             {auctions.filter((a) => a.status === 'open').length === 0 ? (
               <p className="text-xs text-slate-500">No open auctions right now. Check back when your teacher opens one.</p>
@@ -220,22 +244,29 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
                   .filter((a) => a.status === 'open')
                   .map((a) => (
                     <div key={a.id} className="border border-slate-200 rounded-lg p-3 space-y-2 text-xs">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-bold text-slate-900 capitalize">
-                          {a.quantity} {a.ec_type} Extra Credit Point{a.quantity > 1 ? 's' : ''}
+                          {a.ec_type} Extra Credit (12 pts: Top 3 win 5 / 4 / 3)
                         </span>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                          OPEN
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold font-mono">
+                          Closes in {formatCountdown(a.ends_at)}
                         </span>
                       </div>
-                      <div className="text-slate-600">
-                        Highest bid:{' '}
-                        {a.highest_bidder && a.highest_bid_currency && a.highest_bid_amount ? (
-                          <strong className="font-mono text-slate-900">
-                            {formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by #{a.highest_bidder}
-                          </strong>
-                        ) : (
-                          'No bids yet'
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                        <span>
+                          Highest bid:{' '}
+                          {a.highest_bidder && a.highest_bid_currency && a.highest_bid_amount ? (
+                            <strong className="font-mono text-slate-900">
+                              {formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by {a.highest_bidder === 'AUTO-BOT' ? 'Auto-Bid (+5%)' : `#${a.highest_bidder}`}
+                            </strong>
+                          ) : (
+                            'No bids yet'
+                          )}
+                        </span>
+                        {a.next_auto_bid_at && (
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[10px] font-bold">
+                            Auto-bid +5% in {formatCountdown(a.next_auto_bid_at)}
+                          </span>
                         )}
                       </div>
                       <div className="flex gap-2">
@@ -269,6 +300,84 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
                       </div>
                     </div>
                   ))}
+              </div>
+            )}
+
+            {/* Open Winner Allotments (1st: up to 5, 2nd: up to 4, 3rd: up to 3) */}
+            {allotments.filter((al) => al.status === 'open' && al.purchased_count < al.max_allotment).length > 0 && (
+              <div className="pt-3 border-t border-slate-200 space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-700">
+                  Your Auction Winner Allotments (Optional Extra Points)
+                </h3>
+                {allotments
+                  .filter((al) => al.status === 'open' && al.purchased_count < al.max_allotment)
+                  .map((al) => {
+                    const rem = al.max_allotment - al.purchased_count;
+                    const chosenQty = Math.min(rem, allotQty[al.id] ?? 1);
+                    const chosenCur = allotCurrency[al.id] ?? al.default_currency;
+                    const unitCost = Math.round(al.unit_price_formative * getRate(chosenCur) * 100) / 100;
+                    return (
+                      <div key={al.id} className="rounded-lg bg-indigo-50 border border-indigo-200 p-3 text-xs space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-indigo-950 capitalize">
+                            Rank #{al.rank} — {al.ec_type} EC ({al.purchased_count}/{al.max_allotment} bought; 1 mandatory included)
+                          </span>
+                          <span className="font-mono font-bold text-indigo-800">
+                            Unit: {formatMoney(chosenCur, unitCost)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2 items-center">
+                          <select
+                            value={chosenCur}
+                            onChange={(e) => setAllotCurrency((p) => ({ ...p, [al.id]: e.target.value as CurrencyCode }))}
+                            className="rounded border border-indigo-300 bg-white px-2 py-1"
+                          >
+                            {ALL_CURRENCY_CODES.map((c) => (
+                              <option key={c} value={c}>{CURRENCY_META[c].symbol} {CURRENCY_META[c].name}</option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            min={1}
+                            max={rem}
+                            value={chosenQty}
+                            onChange={(e) => setAllotQty((p) => ({ ...p, [al.id]: Math.max(1, Math.min(rem, Number(e.target.value) || 1)) }))}
+                            className="w-16 rounded border border-indigo-300 bg-white px-2 py-1 font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiBuyAllotment(al.id, chosenQty, chosenCur);
+                                flash(true, `Bought ${chosenQty} extra ${al.ec_type} EC point(s) at closing price!`);
+                                await loadMarket();
+                              } catch (err) {
+                                flash(false, (err as Error).message);
+                              }
+                            }}
+                            className="px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                          >
+                            Buy ({formatMoney(chosenCur, unitCost * chosenQty)})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await apiFinishAllotment(al.id);
+                                flash(true, `Released ${res.releasedToStore} unused point(s) to the Classroom Store.`);
+                                await loadMarket();
+                              } catch (err) {
+                                flash(false, (err as Error).message);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                          >
+                            Release Rest to Store
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
               </div>
             )}
           </section>

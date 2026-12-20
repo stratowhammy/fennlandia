@@ -97,7 +97,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   // Auctions & EC Caps state
   const [auctions, setAuctions] = useState<EcAuction[]>([]);
   const [newAucType, setNewAucType] = useState<EcType>('formative');
-  const [newAucQty, setNewAucQty] = useState(1);
 
   // Analytics
   const [analyticsAcctNum, setAnalyticsAcctNum] = useState('');
@@ -968,8 +967,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           <div className="space-y-4">
             <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <Gavel className="w-4 h-4 text-indigo-600" /> Open a New Extra Credit Auction
+                <Gavel className="w-4 h-4 text-indigo-600" /> Open a New Extra Credit Auction (10 Minutes • 12 Points Pool)
               </h2>
+              <p className="text-xs text-slate-600">
+                Top 3 bidders split up to 12 points (1st: up to 5, 2nd: up to 4, 3rd: up to 3; 1 mandatory each) at the average of the top 3 bids. Every 30s without a bid adds a +5% automated bid. Leftover points + 20 go to the store at +25% markup (max 2 per student per cycle).
+              </p>
               <div className="flex flex-wrap items-end gap-2 text-xs">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 mb-1">Type</label>
@@ -982,23 +984,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     <option value="summative">Summative Extra Credit</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Quantity</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={newAucQty}
-                    onChange={(e) => setNewAucQty(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-20 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
-                  />
-                </div>
                 <button
                   type="button"
                   onClick={async () => {
                     try {
-                      await apiCreateAuction(newAucType, newAucQty);
-                      flash(`Opened ${newAucType} extra credit auction.`);
+                      await apiCreateAuction(newAucType, 12);
+                      flash(`Opened 10-minute ${newAucType} extra credit auction (12 pts pool).`);
                       await loadAuctions();
                     } catch (err) {
                       flash((err as Error).message);
@@ -1006,7 +997,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   }}
                   className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
                 >
-                  Open Auction
+                  Open 10-Min Auction
                 </button>
               </div>
 
@@ -1024,8 +1015,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       </span>
                       <div className="text-[11px] text-slate-500 mt-0.5">
                         {a.highest_bidder && a.highest_bid_currency && a.highest_bid_amount
-                          ? `Highest bid: ${formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by #${a.highest_bidder}`
+                          ? `Highest bid: ${formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by ${a.highest_bidder === 'AUTO-BOT' ? 'Auto-Bid (+5%)' : `#${a.highest_bidder}`}`
                           : 'No bids yet'}
+                        {a.closing_price_formative !== null && ` • Avg Top 3 Close: ${a.closing_price_formative.toFixed(2)} • Retail (+25%): ${(a.retail_price_formative ?? 0).toFixed(2)}`}
                       </div>
                     </div>
                     {a.status === 'open' && (

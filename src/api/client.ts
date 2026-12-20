@@ -119,8 +119,27 @@ export interface EcAuction {
   highest_bid_amount: number | null;
   highest_bid_formative_eq: number | null;
   highest_bidder: string | null;
+  next_auto_bid_at: string | null;
+  closing_price_formative: number | null;
+  retail_price_formative: number | null;
+  store_item_id: string | null;
   created_at: string;
+  ends_at: string | null;
   settled_at: string | null;
+}
+
+export interface EcAuctionAllotment {
+  id: string;
+  auction_id: string;
+  account_number: string;
+  ec_type: EcType;
+  rank: number;
+  max_allotment: number;
+  purchased_count: number;
+  unit_price_formative: number;
+  default_currency: CurrencyCode;
+  status: 'open' | 'completed';
+  created_at: string;
 }
 
 export interface EcPriceHistoryRow {
@@ -165,6 +184,8 @@ export interface StoreItem {
   cost_points: number;
   stock: number | null;
   active: number;
+  ec_type?: EcType | null;
+  auction_cycle_id?: string | null;
   created_at: string;
 }
 
@@ -419,8 +440,28 @@ export const apiGetMarketOverview = () =>
     wallets: Record<CurrencyCode, number>;
     holdings: UserEcHoldings;
     auctions: EcAuction[];
+    allotments: EcAuctionAllotment[];
     priceHistory: EcPriceHistoryRow[];
+    serverNow: string;
   }>('/api/market/overview');
+
+export const apiBuyAllotment = (allotmentId: string, quantity: number, currencyCode: CurrencyCode) =>
+  apiFetch<{
+    purchased: number;
+    totalCost: number;
+    currencyCode: CurrencyCode;
+    remaining: number;
+    wallets: Record<CurrencyCode, number>;
+    holdings: UserEcHoldings;
+  }>(`/api/market/allotments/${encodeURIComponent(allotmentId)}/buy`, {
+    method: 'POST',
+    body: JSON.stringify({ quantity, currencyCode }),
+  });
+
+export const apiFinishAllotment = (allotmentId: string) =>
+  apiFetch<{ releasedToStore: number }>(`/api/market/allotments/${encodeURIComponent(allotmentId)}/finish`, {
+    method: 'POST',
+  });
 
 export const apiExchangeCurrency = (fromCurrency: CurrencyCode, toCurrency: CurrencyCode, amount: number) =>
   apiFetch<{ fromCode: CurrencyCode; toCode: CurrencyCode; spent: number; received: number; wallets: Record<CurrencyCode, number> }>(

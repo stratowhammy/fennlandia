@@ -19,17 +19,23 @@ import {
   type UserRole,
 } from './db';
 import {
+  AUCTION_DURATION_MS,
+  AUTO_BID_INTERVAL_MS,
+  STORE_MAX_PER_CYCLE,
+  buyAuctionAllotment,
   convertCurrency,
   creditWallet,
   debitWallet,
   ensureUserHoldings,
   exchangeCurrency,
+  finishAuctionAllotment,
   getCurrencyRates,
   getEcMarketPrices,
   getWallets,
   isValidCurrencyCode,
   sellExtraCredit,
   settleAuction,
+  tickAuctions,
   toFormativeEquivalent,
   type EcType,
 } from './market';
@@ -796,6 +802,7 @@ export function createApp(db: DatabaseSync) {
 
   // ---- Classroom Store ----
   app.get('/api/store/items', requireAuth, (req: AuthedRequest, res) => {
+    tickAuctions(db);
     const user = req.user!;
     let rows: unknown[] = [];
     if (user.role === 'student') {
@@ -894,9 +901,10 @@ export function createApp(db: DatabaseSync) {
   });
 
   app.post('/api/store/redeem/:itemId', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+    tickAuctions(db);
     const student = req.user!;
     const item = db.prepare('SELECT * FROM store_items WHERE id = ? AND active = 1').get(String(req.params.itemId)) as
-      | { id: string; teacher_account_number: string; title: string; cost_points: number; stock: number | null }
+      | { id: string; teacher_account_number: string; title: string; cost_points: number; stock: number | null; ec_type?: EcType | null; auction_cycle_id?: string | null }
       | undefined;
     if (!item) {
       res.status(404).json({ error: 'Store item not available.' });
@@ -916,6 +924,26 @@ export function createApp(db: DatabaseSync) {
     if (item.stock !== null && item.stock <= 0) {
       res.status(400).json({ error: 'This item is out of stock.' });
       return;
+    }
+
+    // Enforce 2-point per-cycle store purchase cap & overall EC cap on auction-cycle EC items
+    if (item.ec_type && item.auction_cycle_id) {
+      const cycleRow = db
+        .prepare('SELECT quantity_bought FROM ec_store_cycle_purchases WHERE auction_cycle_id = ? AND account_number = ?')
+        .get(item.auction_cycle_id, student.account_number) as { quantity_bought: number } | undefined;
+      if ((cycleRow?.quantity_bought ?? 0) >= STORE_MAX_PER_CYCLE) {
+        res.status(400).json({
+          error: `Limit reached: you can buy at most ${STORE_MAX_PER_CYCLE} extra credit points from the store per auction cycle.`,
+        });
+        return;
+      }
+      const holdings = ensureUserHoldings(db, student.account_number);
+      const purchased = item.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
+      const cap = item.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
+      if (purchased + 1 > cap) {
+        res.status(400).json({ error: `You have reached your ${item.ec_type} extra credit limit (${cap}).` });
+        return;
+      }
     }
 
     const rawCurrency = req.body?.currencyCode;
@@ -954,10 +982,31 @@ export function createApp(db: DatabaseSync) {
 
     const now = new Date().toISOString();
     const redemptionId = `rdm-${crypto.randomBytes(6).toString('hex')}`;
+    const isEcItem = Boolean(item.ec_type && item.auction_cycle_id);
+    const initialStatus = isEcItem ? 'fulfilled' : 'pending';
+
+    if (item.ec_type && item.auction_cycle_id) {
+      db.prepare(`
+        INSERT INTO ec_store_cycle_purchases (auction_cycle_id, account_number, quantity_bought)
+        VALUES (?, ?, 1)
+        ON CONFLICT(auction_cycle_id, account_number)
+        DO UPDATE SET quantity_bought = quantity_bought + 1
+      `).run(item.auction_cycle_id, student.account_number);
+      if (item.ec_type === 'formative') {
+        db.prepare(
+          'UPDATE user_ec_holdings SET formative_held = formative_held + 1, formative_purchased = formative_purchased + 1 WHERE account_number = ?'
+        ).run(student.account_number);
+      } else {
+        db.prepare(
+          'UPDATE user_ec_holdings SET summative_held = summative_held + 1, summative_purchased = summative_purchased + 1 WHERE account_number = ?'
+        ).run(student.account_number);
+      }
+    }
+
     db.prepare(`
-      INSERT INTO store_redemptions (id, item_id, item_title, cost_points, currency_code, paid_amount, student_account_number, teacher_account_number, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(redemptionId, item.id, item.title, item.cost_points, paidCurrency, paidAmount, student.account_number, item.teacher_account_number, now);
+      INSERT INTO store_redemptions (id, item_id, item_title, cost_points, currency_code, paid_amount, student_account_number, teacher_account_number, status, created_at, resolved_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(redemptionId, item.id, item.title, item.cost_points, paidCurrency, paidAmount, student.account_number, item.teacher_account_number, initialStatus, now, isEcItem ? now : null);
 
     const sym = CURRENCY_BY_CODE[paidCurrency].symbol;
     db.prepare(`
@@ -1057,6 +1106,7 @@ export function createApp(db: DatabaseSync) {
 
   // ---- Multi-Currency Extra Credit Market & Auctions ----
   app.get('/api/market/overview', requireAuth, (req: AuthedRequest, res) => {
+    tickAuctions(db);
     const user = req.user!;
     const { rates, ecMarket } = getEcMarketPrices(db);
     const wallets = getWallets(db, user.account_number);
@@ -1080,6 +1130,10 @@ export function createApp(db: DatabaseSync) {
       auctions = db.prepare('SELECT * FROM ec_auctions ORDER BY created_at DESC LIMIT 50').all();
     }
 
+    const allotments = db
+      .prepare('SELECT * FROM ec_auction_allotments WHERE account_number = ? ORDER BY created_at DESC LIMIT 20')
+      .all(user.account_number);
+
     const priceHistory = db
       .prepare('SELECT * FROM ec_price_history ORDER BY created_at DESC LIMIT 40')
       .all()
@@ -1091,7 +1145,9 @@ export function createApp(db: DatabaseSync) {
       wallets,
       holdings,
       auctions,
+      allotments,
       priceHistory,
+      serverNow: new Date().toISOString(),
     });
   });
 
@@ -1113,17 +1169,20 @@ export function createApp(db: DatabaseSync) {
 
   app.post('/api/market/auctions', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
     const ecType: EcType = req.body?.ecType === 'summative' ? 'summative' : 'formative';
-    const quantity = Math.max(1, Math.min(20, Math.floor(Number(req.body?.quantity) || 1)));
     const id = `auc-${crypto.randomBytes(5).toString('hex')}`;
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const endsAt = new Date(nowMs + AUCTION_DURATION_MS).toISOString();
+    // 12 extra credit points opened per auction (1st: up to 5, 2nd: up to 4, 3rd: up to 3)
     db.prepare(`
-      INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at)
-      VALUES (?, ?, ?, ?, 'open', ?)
-    `).run(id, req.user!.account_number, ecType, quantity, now);
+      INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at, ends_at)
+      VALUES (?, ?, ?, 12, 'open', ?, ?)
+    `).run(id, req.user!.account_number, ecType, now, endsAt);
     res.status(201).json({ auction: db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(id) });
   });
 
   app.post('/api/market/auctions/:id/bid', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+    tickAuctions(db);
     const auctionId = String(req.params.id);
     const currencyCode = String(req.body?.currencyCode ?? '');
     const amount = Math.round(Number(req.body?.amount) * 100) / 100;
@@ -1148,20 +1207,20 @@ export function createApp(db: DatabaseSync) {
       return;
     }
 
-    // Check student extra credit purchase limit (cap)
+    // Check student extra credit purchase limit (cap) for mandatory 1 point
     const holdings = ensureUserHoldings(db, req.user!.account_number);
     const purchased = auction.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
     const cap = auction.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
-    if (purchased + auction.quantity > cap) {
+    if (purchased + 1 > cap) {
       res.status(400).json({ error: `You have reached your ${auction.ec_type} extra credit limit (${cap}).` });
       return;
     }
 
-    // Verify student has enough balance in chosen currency
+    // No player may bid higher than they have in their account
     const wallets = getWallets(db, req.user!.account_number);
     if (wallets[currencyCode] + 0.0001 < amount) {
       const sym = CURRENCY_BY_CODE[currencyCode].symbol;
-      res.status(400).json({ error: `Insufficient ${CURRENCY_BY_CODE[currencyCode].name} (${sym}) balance.` });
+      res.status(400).json({ error: `You cannot bid higher than your ${CURRENCY_BY_CODE[currencyCode].name} (${sym}) balance.` });
       return;
     }
 
@@ -1175,17 +1234,21 @@ export function createApp(db: DatabaseSync) {
       return;
     }
 
-    const now = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO ec_bids (id, auction_id, account_number, currency_code, amount, formative_equivalent, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(`bid-${crypto.randomBytes(5).toString('hex')}`, auctionId, req.user!.account_number, currencyCode, amount, formativeEq, now);
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const nextAutoBidAt = new Date(nowMs + AUTO_BID_INTERVAL_MS).toISOString();
 
     db.prepare(`
+      INSERT INTO ec_bids (id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+    `).run(`bid-${crypto.randomBytes(5).toString('hex')}`, auctionId, req.user!.account_number, currencyCode, amount, formativeEq, now);
+
+    // Reset 30-second auto-bid timer after every bid
+    db.prepare(`
       UPDATE ec_auctions
-      SET highest_bid_currency = ?, highest_bid_amount = ?, highest_bid_formative_eq = ?, highest_bidder = ?
+      SET highest_bid_currency = ?, highest_bid_amount = ?, highest_bid_formative_eq = ?, highest_bidder = ?, next_auto_bid_at = ?
       WHERE id = ?
-    `).run(currencyCode, amount, formativeEq, req.user!.account_number, auctionId);
+    `).run(currencyCode, amount, formativeEq, req.user!.account_number, nextAutoBidAt, auctionId);
 
     res.status(201).json({
       auction: db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(auctionId),
@@ -1193,6 +1256,7 @@ export function createApp(db: DatabaseSync) {
   });
 
   app.post('/api/market/auctions/:id/settle', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+    tickAuctions(db);
     const auctionId = String(req.params.id);
     const auc = db.prepare('SELECT teacher_account_number FROM ec_auctions WHERE id = ?').get(auctionId) as
       | { teacher_account_number: string }
@@ -1206,6 +1270,30 @@ export function createApp(db: DatabaseSync) {
       return;
     }
     const result = settleAuction(db, auctionId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/market/allotments/:id/buy', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+    const qty = Number(req.body?.quantity);
+    const currencyCode = String(req.body?.currencyCode ?? 'phi');
+    if (!isValidCurrencyCode(currencyCode)) {
+      res.status(400).json({ error: 'Invalid currency selected.' });
+      return;
+    }
+    const result = buyAuctionAllotment(db, String(req.params.id), req.user!.account_number, qty, currencyCode);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/market/allotments/:id/finish', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+    const result = finishAuctionAllotment(db, String(req.params.id), req.user!.account_number);
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
