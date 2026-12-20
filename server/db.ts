@@ -8,17 +8,18 @@ const requireNode = createRequire(import.meta.url);
 const { DatabaseSync: DatabaseSyncCtor } = requireNode('node:sqlite') as typeof import('node:sqlite');
 
 export type UserRole = 'admin' | 'teacher' | 'student';
-export type AppId = 'financial-algebra' | 'algebra2-practice' | 'game-24' | 'set-game';
-export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta';
+export type AppId = 'financial-algebra' | 'algebra2-practice' | 'game-24' | 'set-game' | 'crossroads-simulator';
+export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta' | 'omega';
 
 export const ALL_APP_IDS: readonly AppId[] = [
   'financial-algebra',
   'algebra2-practice',
   'game-24',
   'set-game',
+  'crossroads-simulator',
 ] as const;
 
-export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = ['phi', 'alpha', 'delta', 'zeta'] as const;
+export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = ['phi', 'alpha', 'delta', 'zeta', 'omega'] as const;
 
 export interface AppCurrencyMeta {
   code: CurrencyCode;
@@ -33,6 +34,7 @@ export const APP_CURRENCIES: readonly AppCurrencyMeta[] = [
   { code: 'alpha', appId: 'algebra2-practice', name: 'Alpha', symbol: 'α', initialRatePerFormative: 40 },
   { code: 'delta', appId: 'game-24', name: 'Delta', symbol: 'δ', initialRatePerFormative: 30 },
   { code: 'zeta', appId: 'set-game', name: 'Zeta', symbol: 'ζ', initialRatePerFormative: 60 },
+  { code: 'omega', appId: 'crossroads-simulator', name: 'Omega', symbol: 'ω', initialRatePerFormative: 50 },
 ] as const;
 
 export const CURRENCY_BY_APP: Record<AppId, AppCurrencyMeta> = {
@@ -40,6 +42,7 @@ export const CURRENCY_BY_APP: Record<AppId, AppCurrencyMeta> = {
   'algebra2-practice': APP_CURRENCIES[1],
   'game-24': APP_CURRENCIES[2],
   'set-game': APP_CURRENCIES[3],
+  'crossroads-simulator': APP_CURRENCIES[4],
 };
 
 export const CURRENCY_BY_CODE: Record<CurrencyCode, AppCurrencyMeta> = {
@@ -47,6 +50,7 @@ export const CURRENCY_BY_CODE: Record<CurrencyCode, AppCurrencyMeta> = {
   alpha: APP_CURRENCIES[1],
   delta: APP_CURRENCIES[2],
   zeta: APP_CURRENCIES[3],
+  omega: APP_CURRENCIES[4],
 };
 
 export const APP_CATALOG: ReadonlyArray<{
@@ -99,6 +103,16 @@ export const APP_CATALOG: ReadonlyArray<{
     currencyName: 'Zeta',
     currencySymbol: 'ζ',
   },
+  {
+    id: 'crossroads-simulator',
+    name: 'Crossroads Financial Simulator',
+    shortName: 'Crossroads',
+    description: 'Live through a 12-chapter financial journey from age 18 to 30+ aligned with the NGPF Semester Course. Manage paychecks, taxes, banking, credit, insurance, and investing through hands-on decisions.',
+    badge: 'Semester Sim',
+    currencyCode: 'omega',
+    currencyName: 'Omega',
+    currencySymbol: 'ω',
+  },
 ];
 
 export interface DefaultPointRule {
@@ -122,6 +136,14 @@ export const DEFAULT_POINT_RULES: readonly DefaultPointRule[] = [
   { rule_key: 'set_solo_win', app_id: 'set-game', label: 'Set Solo Competitive Base', description: 'Base bonus per valid set found in Competitive mode (plus time left)', points: 10 },
   { rule_key: 'set_multi_set', app_id: 'set-game', label: 'Set Multiplayer Claim', description: 'Zeta earned per valid set claimed in a live room', points: 15 },
   { rule_key: 'set_multi_trophy', app_id: 'set-game', label: 'Set Multiplayer Room Winner', description: 'Bonus Zeta awarded with a room trophy', points: 50 },
+  { rule_key: 'crossroads_chapter_complete', app_id: 'crossroads-simulator', label: 'Crossroads Chapter Completed', description: 'Finishing any chapter in the 12-chapter journey', points: 15 },
+  { rule_key: 'crossroads_overdraft_avoided', app_id: 'crossroads-simulator', label: 'Overdraft Trap Avoided', description: 'Chose overdraft opt-out & balance alerts in Chapter 3', points: 10 },
+  { rule_key: 'crossroads_credit_anchor_broken', app_id: 'crossroads-simulator', label: 'Minimum-Payment Anchor Broken', description: 'Escaped the credit card minimum payment trap in Chapter 5', points: 15 },
+  { rule_key: 'crossroads_tax_myth_busted', app_id: 'crossroads-simulator', label: 'Tax Raise Myth Busted', description: 'Proved marginal tax brackets never shrink a raise in Chapter 8', points: 20 },
+  { rule_key: 'crossroads_eob_error_caught', app_id: 'crossroads-simulator', label: 'Medical Billing Error Caught', description: 'Spotted the duplicate charge on the EOB in Chapter 9', points: 20 },
+  { rule_key: 'crossroads_match_and_calm', app_id: 'crossroads-simulator', label: 'Match Captured & Stayed Invested', description: 'Picked low-fee index funds and held steady during the crash', points: 25 },
+  { rule_key: 'crossroads_scam_shield', app_id: 'crossroads-simulator', label: 'Scam Shield Earned', description: 'Correctly sorted all four messages and froze credit in Chapter 12', points: 20 },
+  { rule_key: 'crossroads_semester_capstone', app_id: 'crossroads-simulator', label: 'Semester Capstone Completed', description: 'Completed all 12 Crossroads chapters and resilience audit', points: 50 },
 ];
 
 const PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -273,13 +295,13 @@ function initSchema(db: DatabaseSync) {
     -- Multi-Currency Wallets & Exchange Rates
     CREATE TABLE IF NOT EXISTS user_wallets (
       account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
-      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
+      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
       balance REAL NOT NULL DEFAULT 0,
       PRIMARY KEY (account_number, currency_code)
     );
 
     CREATE TABLE IF NOT EXISTS currency_rates (
-      currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
+      currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
       app_id TEXT NOT NULL,
       name TEXT NOT NULL,
       symbol TEXT NOT NULL,
@@ -338,7 +360,7 @@ function initSchema(db: DatabaseSync) {
       id TEXT PRIMARY KEY,
       auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
       account_number TEXT NOT NULL,
-      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
+      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
       amount REAL NOT NULL,
       formative_equivalent REAL NOT NULL,
       is_automated INTEGER NOT NULL DEFAULT 0,
@@ -405,15 +427,60 @@ function migrateSchema(db: DatabaseSync) {
   if (!hasColumn(db, 'ec_bids', 'is_automated')) {
     db.exec('ALTER TABLE ec_bids ADD COLUMN is_automated INTEGER NOT NULL DEFAULT 0;');
   }
-  // Ensure existing ec_bids tables without FK conflict allow AUTO-BOT (recreate only if old FK exists)
+  // Ensure existing tables allow 'omega' in currency_code CHECK constraint (safe rebuild)
+  const getTableSql = (tableName: string): string => {
+    const row = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(tableName) as { sql: string } | undefined;
+    return row?.sql ?? '';
+  };
+
+  if (!getTableSql('user_wallets').includes("'omega'")) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec(`
+      CREATE TABLE user_wallets_new (
+        account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+        currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
+        balance REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (account_number, currency_code)
+      );
+      INSERT INTO user_wallets_new (account_number, currency_code, balance)
+      SELECT account_number, currency_code, balance FROM user_wallets;
+      DROP TABLE user_wallets;
+      ALTER TABLE user_wallets_new RENAME TO user_wallets;
+    `);
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+
+  if (!getTableSql('currency_rates').includes("'omega'")) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec(`
+      CREATE TABLE currency_rates_new (
+        currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
+        app_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        rate_per_formative REAL NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO currency_rates_new (currency_code, app_id, name, symbol, rate_per_formative, updated_at)
+      SELECT currency_code, app_id, name, symbol, rate_per_formative, updated_at FROM currency_rates;
+      DROP TABLE currency_rates;
+      ALTER TABLE currency_rates_new RENAME TO currency_rates;
+    `);
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+
+  // Ensure existing ec_bids tables without FK conflict allow AUTO-BOT and include 'omega'
   const fkInfo = db.prepare('PRAGMA foreign_key_list(ec_bids)').all() as Array<{ table: string }>;
-  if (fkInfo.some((f) => f.table === 'users')) {
+  if (fkInfo.some((f) => f.table === 'users') || !getTableSql('ec_bids').includes("'omega'")) {
+    db.exec('PRAGMA foreign_keys = OFF;');
     db.exec(`
       CREATE TABLE ec_bids_new (
         id TEXT PRIMARY KEY,
         auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
         account_number TEXT NOT NULL,
-        currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta')),
+        currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
         amount REAL NOT NULL,
         formative_equivalent REAL NOT NULL,
         is_automated INTEGER NOT NULL DEFAULT 0,
@@ -424,6 +491,7 @@ function migrateSchema(db: DatabaseSync) {
       DROP TABLE ec_bids;
       ALTER TABLE ec_bids_new RENAME TO ec_bids;
     `);
+    db.exec('PRAGMA foreign_keys = ON;');
   }
 }
 
@@ -447,6 +515,14 @@ function seedDefaults(db: DatabaseSync) {
   for (const c of APP_CURRENCIES) {
     insertCurrency.run(c.code, c.appId, c.name, c.symbol, c.initialRatePerFormative, now);
   }
+
+  // Backfill missing currency wallets (e.g., omega) for any existing users
+  db.exec(`
+    INSERT OR IGNORE INTO user_wallets (account_number, currency_code, balance)
+    SELECT u.account_number, cr.currency_code, 0
+    FROM users u
+    CROSS JOIN currency_rates cr;
+  `);
 
   // Seed Extra Credit market state (Formative = 1.0 unit, Summative = 4.0 units)
   const insertEc = db.prepare(`

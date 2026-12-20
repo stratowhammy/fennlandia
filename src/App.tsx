@@ -13,6 +13,7 @@ import {
   type PlatformUser,
 } from './api/client';
 import { Algebra2App } from './apps/algebra2/Algebra2App';
+import { CrossroadsSimulatorApp } from './apps/crossroads-simulator/CrossroadsSimulatorApp';
 import { Game24App } from './apps/game24/Game24App';
 import { SetGameApp } from './apps/setgame/SetGameApp';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
@@ -243,9 +244,20 @@ export const App: React.FC = () => {
     return (
       <SetGameApp
         accountNumber={user.accountNumber}
-        wallets={user.wallets ?? { phi: 0, alpha: 0, delta: 0, zeta: 0 }}
+        wallets={user.wallets ?? { phi: 0, alpha: 0, delta: 0, zeta: 0, omega: 0 }}
         onBack={() => setStudentView('hub')}
         onWalletsUpdated={handleWalletsUpdated}
+      />
+    );
+  }
+
+  // Student View: Crossroads Financial Simulator
+  if (studentView === 'crossroads-simulator') {
+    return (
+      <CrossroadsSimulatorApp
+        accountNumber={user.accountNumber}
+        onBack={() => setStudentView('hub')}
+        onPointsUpdated={handlePointsUpdated}
       />
     );
   }

@@ -58,6 +58,13 @@ import {
   type TeacherSummaryRow,
 } from '../api/client';
 import { ALGEBRA2_SKILLS, type Algebra2State } from '../apps/algebra2/generators';
+import {
+  ALL_CROSSROADS_SKILLS,
+  CROSSROADS_SKILL_LABELS,
+  computeNetWorth,
+  fmtUsd,
+  normalizeCrossroadsState,
+} from '../apps/crossroads-simulator/engine';
 import type { Game24State } from '../apps/game24/deck';
 import { ALL_MODULES } from '../curriculum';
 import { formatCurrency } from '../math/decimalConfig';
@@ -91,7 +98,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [newClassSize, setNewClassSize] = useState(5);
   const [newClassPrefix, setNewClassPrefix] = useState('');
   const [newClassSequential, setNewClassSequential] = useState(true);
-  const [newClassApps, setNewClassApps] = useState<AppId[]>(['financial-algebra', 'algebra2-practice', 'game-24', 'set-game']);
+  const [newClassApps, setNewClassApps] = useState<AppId[]>([
+    'financial-algebra',
+    'algebra2-practice',
+    'game-24',
+    'set-game',
+    'crossroads-simulator',
+  ]);
   const [addCount, setAddCount] = useState(1);
 
   // Auctions & EC Caps state
@@ -332,6 +345,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const faSummary = useMemo(() => (faState ? computeAccountSummaryStats(faState) : null), [faState]);
   const a2State = (analyticsData?.apps['algebra2-practice']?.state as Algebra2State | undefined) ?? null;
   const g24State = (analyticsData?.apps['game-24']?.state as Game24State | undefined) ?? null;
+  const crState = useMemo(() => {
+    const raw = analyticsData?.apps['crossroads-simulator']?.state;
+    if (!raw || !analyticsData) return null;
+    return normalizeCrossroadsState(raw, analyticsData.user.accountNumber);
+  }, [analyticsData]);
 
   return (
     <div className="min-h-screen bg-slate-100 overflow-x-hidden">
@@ -687,9 +705,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 <label className="text-xs font-bold text-slate-700">Student Account #:</label>
                 <select
                   value={analyticsAcctNum}
-                  onChange={(e) => handleOpenAnalytics(e.target.value)}
+                  onChange={(e) => {
+                    if (e.target.value) void handleOpenAnalytics(e.target.value);
+                  }}
                   className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono font-bold"
                 >
+                  <option value="">Select a student...</option>
                   {classStudents.map((s) => (
                     <option key={s.accountNumber} value={s.accountNumber}>
                       #{s.accountNumber} ({s.platformPoints} pts)
@@ -830,6 +851,112 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       </>
                     )}
                   </div>
+                </div>
+
+                {/* 4. Crossroads Financial Simulator */}
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">4. Crossroads Financial Simulator</h3>
+                    {crState && (
+                      <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                        Story: {crState.persona} • Age {crState.age}
+                      </span>
+                    )}
+                  </div>
+                  {!crState ? (
+                    <p className="text-xs text-slate-500">Not started yet.</p>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+                          <div className="text-emerald-800 text-[10px] font-bold uppercase">Chapters Completed</div>
+                          <div className="text-base font-black text-emerald-950 font-mono mt-0.5">
+                            {crState.completedChapters.length} / 12
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <div className="text-slate-500 text-[10px] font-bold uppercase">Net Worth</div>
+                          <div className="text-base font-black text-slate-900 font-mono mt-0.5">
+                            {fmtUsd(computeNetWorth(crState))}
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <div className="text-slate-500 text-[10px] font-bold uppercase">Credit Score</div>
+                          <div className="text-base font-black text-slate-900 font-mono mt-0.5">
+                            {crState.creditScore}
+                          </div>
+                        </div>
+                        <div className="bg-blue-50 border border-blue-200 rounded-lg p-2.5">
+                          <div className="text-blue-800 text-[10px] font-bold uppercase">Resilience Score</div>
+                          <div className="text-base font-black text-blue-950 font-mono mt-0.5">
+                            {crState.cfpbScore} / 100
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 text-left">
+                              <th className="p-1.5 border border-slate-200">Skill Area</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Accuracy</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Spiral Depth</th>
+                              <th className="p-1.5 border border-slate-200">Most Frequent Mistake</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ALL_CROSSROADS_SKILLS.map((sk) => {
+                              const st = crState.skillStats[sk];
+                              const topMistakeEntry = Object.entries(st.mistakes ?? {}).sort((a, b) => b[1] - a[1])[0];
+                              const topMistake = topMistakeEntry
+                                ? `${topMistakeEntry[0].replace(/-/g, ' ')} (${topMistakeEntry[1]})`
+                                : 'None';
+                              return (
+                                <tr key={sk}>
+                                  <td className="p-1.5 border border-slate-200 font-medium text-slate-800">
+                                    {CROSSROADS_SKILL_LABELS[sk]}
+                                  </td>
+                                  <td className="p-1.5 border border-slate-200 text-right font-mono">
+                                    {st.attempts > 0 ? `${st.optimal} / ${st.attempts}` : '—'}
+                                  </td>
+                                  <td className="p-1.5 border border-slate-200 text-right font-mono">
+                                    {st.spiralDepth}
+                                  </td>
+                                  <td className="p-1.5 border border-slate-200 text-slate-600 capitalize">
+                                    {topMistake}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {crState.decisionLog.length > 0 && (
+                        <details className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs">
+                          <summary className="font-bold text-slate-800 cursor-pointer">
+                            Recent Decision Trail ({crState.decisionLog.length} total)
+                          </summary>
+                          <div className="mt-2 space-y-1.5 max-h-48 overflow-y-auto">
+                            {[...crState.decisionLog].slice(-10).reverse().map((entry, idx) => (
+                              <div key={idx} className="bg-white border border-slate-200 rounded p-2 flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <span className="font-bold text-slate-900">Ch {entry.chapterId}:</span>{' '}
+                                  <span className="text-slate-700">{entry.choiceLabel}</span>
+                                </div>
+                                <div className="flex items-center gap-2 font-mono text-[10px]">
+                                  <span className={`px-1.5 py-0.5 rounded font-sans font-bold ${entry.isOptimal ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                                    {entry.isOptimal ? 'Strong Choice' : 'Needs Review'}
+                                  </span>
+                                  <span>{entry.netWorthDelta}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                    </>
+                  )}
                 </div>
               </>
             )}

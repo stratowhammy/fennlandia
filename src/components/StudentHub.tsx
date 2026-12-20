@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Calculator,
   Coins,
+  Compass,
   Gamepad2,
   Gavel,
   KeyRound,
@@ -40,13 +41,15 @@ const APP_ICONS: Record<AppId, React.ComponentType<{ className?: string }>> = {
   'algebra2-practice': Sigma,
   'game-24': Gamepad2,
   'set-game': Shapes,
+  'crossroads-simulator': Compass,
 };
 
 const APP_COLORS: Record<AppId, string> = {
   'financial-algebra': 'from-indigo-600 to-blue-700',
-  'algebra2-practice': 'from-emerald-600 to-teal-700',
+  'algebra2-practice': 'from-sky-600 to-cyan-700',
   'game-24': 'from-amber-500 to-orange-600',
   'set-game': 'from-purple-600 to-fuchsia-700',
+  'crossroads-simulator': 'from-emerald-600 to-teal-700',
 };
 
 export const StudentHub: React.FC<StudentHubProps> = ({

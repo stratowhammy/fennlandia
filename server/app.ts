@@ -524,6 +524,32 @@ export function createApp(db: DatabaseSync) {
                 bestStreak: parsed.bestStreak ?? 0,
                 updatedAt: p.updated_at,
               };
+            } else if (p.app_id === 'crossroads-simulator') {
+              const cash = Number(parsed.cashChecking ?? 0) + Number(parsed.cashSavings ?? 0);
+              const inv =
+                Number(parsed.hsaBalance ?? 0) +
+                Number(parsed.retirement401k ?? 0) +
+                Number(parsed.investmentBrokerage ?? 0);
+              const debt =
+                Number(parsed.creditCardBalance ?? 0) +
+                Number(parsed.autoLoanBalance ?? 0) +
+                Number(parsed.studentLoanBalance ?? 0);
+              const netWorthCents = Math.round((cash + inv - debt) * 100);
+              const log = Array.isArray(parsed.decisionLog) ? parsed.decisionLog : [];
+              const completed = Array.isArray(parsed.completedChapters) ? parsed.completedChapters : [];
+              progressSummary[p.app_id] = {
+                completedChaptersCount: completed.length,
+                currentChapter: parsed.currentChapter ?? 1,
+                persona: parsed.persona ?? 'Alex',
+                netWorth: (netWorthCents / 100).toFixed(2),
+                creditScore: parsed.creditScore ?? 650,
+                cfpbScore: parsed.cfpbScore ?? 42,
+                totalDecisions: log.length,
+                optimalDecisions: log.filter((d: { isOptimal?: boolean }) => d?.isOptimal).length,
+                skillStats: parsed.skillStats ?? {},
+                recentDecisions: log.slice(-10).reverse(),
+                updatedAt: p.updated_at,
+              };
             }
           } catch {
             // Skip malformed JSON
