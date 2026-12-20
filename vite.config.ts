@@ -4,10 +4,23 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  server: {
+    proxy: {
+      '/api': {
+        target: 'http://localhost:3001',
+        changeOrigin: true,
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     globals: true,
     setupFiles: [],
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
+    server: {
+      deps: {
+        external: ['node:sqlite'],
+      },
+    },
   },
 });

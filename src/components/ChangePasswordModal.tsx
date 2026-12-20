@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, KeyRound, Lock, X } from 'lucide-react';
-import { changeAccountPassword } from '../state/accounts';
+import { apiChangePassword } from '../api/client';
 
 interface ChangePasswordModalProps {
   accountNumber: string;
@@ -18,24 +18,28 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const [saving, setSaving] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     if (newPassword !== confirmPassword) {
       setError('New password and confirmation do not match.');
       return;
     }
-    const res = changeAccountPassword(accountNumber, currentPassword, newPassword);
-    if (!res.ok) {
-      setError(res.error);
-      return;
+    setSaving(true);
+    try {
+      await apiChangePassword(currentPassword, newPassword);
+      setSuccess(true);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      onChanged?.();
+    } catch (err) {
+      setError((err as Error).message || 'Could not change password.');
+    } finally {
+      setSaving(false);
     }
-    setSuccess(true);
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
-    onChanged?.();
   };
 
   return (
@@ -163,9 +167,10 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                disabled={saving}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
               >
-                Save New Password
+                {saving ? 'Saving...' : 'Save New Password'}
               </button>
             </div>
           </form>

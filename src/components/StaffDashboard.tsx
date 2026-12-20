@@ -1,0 +1,1118 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  CheckCircle2,
+  Coins,
+  Download,
+  FileSearch,
+  KeyRound,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Settings,
+  ShoppingBag,
+  Trash2,
+  UserPlus,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import {
+  apiAddClassAccounts,
+  apiAdminOverview,
+  apiCreateClass,
+  apiCreateStoreItem,
+  apiCreateTeachers,
+  apiDeleteAccount,
+  apiDeleteStoreItem,
+  apiGetAccountAnalytics,
+  apiGetPointRules,
+  apiListClassAccounts,
+  apiListClasses,
+  apiListRedemptions,
+  apiListStoreItems,
+  apiListTeachers,
+  apiResetAccountPassword,
+  apiResolveRedemption,
+  apiSetUserAppOverride,
+  apiUpdateClassApps,
+  apiUpdatePointRules,
+  apiUpdateStoreItem,
+  downloadAuthenticatedCsv,
+  type AppCatalogEntry,
+  type AppId,
+  type ClassroomSummary,
+  type ManagedStudentRow,
+  type PlatformUser,
+  type PointRule,
+  type PointTransaction,
+  type StoreItem,
+  type StoreRedemption,
+  type TeacherSummaryRow,
+} from '../api/client';
+import { ALGEBRA2_SKILLS, type Algebra2State } from '../apps/algebra2/generators';
+import type { Game24State } from '../apps/game24/deck';
+import { ALL_MODULES } from '../curriculum';
+import { formatCurrency } from '../math/decimalConfig';
+import { computeAccountSummaryStats, formatDuration } from '../state/accounts';
+import { normalizeModuleProgress, normalizeSimulatorState, type SimulatorState } from '../state/store';
+
+interface StaffDashboardProps {
+  user: PlatformUser;
+  apps: AppCatalogEntry[];
+  onOpenChangePassword: () => void;
+  onLogout: () => void;
+}
+
+type StaffTab = 'classes' | 'analytics' | 'store' | 'answerKeys' | 'admin';
+
+export const StaffDashboard: React.FC<StaffDashboardProps> = ({
+  user,
+  apps,
+  onOpenChangePassword,
+  onLogout,
+}) => {
+  const isAdmin = user.role === 'admin';
+  const [activeTab, setActiveTab] = useState<StaffTab>('classes');
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Classes & accounts
+  const [classes, setClasses] = useState<ClassroomSummary[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [classStudents, setClassStudents] = useState<ManagedStudentRow[]>([]);
+  const [newClassName, setNewClassName] = useState('');
+  const [newClassSize, setNewClassSize] = useState(5);
+  const [newClassPrefix, setNewClassPrefix] = useState('');
+  const [newClassSequential, setNewClassSequential] = useState(true);
+  const [newClassApps, setNewClassApps] = useState<AppId[]>(['financial-algebra', 'algebra2-practice', 'game-24']);
+  const [addCount, setAddCount] = useState(1);
+
+  // Analytics
+  const [analyticsAcctNum, setAnalyticsAcctNum] = useState('');
+  const [analyticsData, setAnalyticsData] = useState<{
+    user: PlatformUser;
+    apps: Record<string, { state: Record<string, unknown>; updatedAt: string }>;
+    transactions: PointTransaction[];
+    redemptions: StoreRedemption[];
+  } | null>(null);
+
+  // Store
+  const [storeItems, setStoreItems] = useState<StoreItem[]>([]);
+  const [redemptions, setRedemptions] = useState<StoreRedemption[]>([]);
+  const [itemTitle, setItemTitle] = useState('');
+  const [itemDesc, setItemDesc] = useState('');
+  const [itemCost, setItemCost] = useState(50);
+  const [itemStock, setItemStock] = useState('');
+
+  // Worked Answer Key Inspector
+  const [inspectCode, setInspectCode] = useState('FA26-P1-07');
+  const [inspectModuleId, setInspectModuleId] = useState('T2-M1');
+  const [inspectIndex, setInspectIndex] = useState(2);
+
+  // Admin-only
+  const [adminOverview, setAdminOverview] = useState<{
+    teachers: number;
+    students: number;
+    classes: number;
+    totalPointsAwarded: number;
+    totalRedemptions: number;
+  } | null>(null);
+  const [teachers, setTeachers] = useState<TeacherSummaryRow[]>([]);
+  const [newTeacherCount, setNewTeacherCount] = useState(1);
+  const [pointRules, setPointRules] = useState<PointRule[]>([]);
+  const [editedPoints, setEditedPoints] = useState<Record<string, number>>({});
+
+  const flash = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4500);
+  };
+
+  const loadClasses = async (pickId?: string) => {
+    const res = await apiListClasses();
+    setClasses(res.classes);
+    const chosen = pickId || selectedClassId || res.classes[0]?.id || '';
+    if (chosen) {
+      setSelectedClassId(chosen);
+      const acctRes = await apiListClassAccounts(chosen);
+      setClassStudents(acctRes.accounts);
+      if (!analyticsAcctNum && acctRes.accounts[0]) {
+        setAnalyticsAcctNum(acctRes.accounts[0].accountNumber);
+      }
+    } else {
+      setClassStudents([]);
+    }
+  };
+
+  const loadStore = async () => {
+    const [iRes, rRes] = await Promise.all([apiListStoreItems(), apiListRedemptions()]);
+    setStoreItems(iRes.items);
+    setRedemptions(rRes.redemptions);
+  };
+
+  const loadAdmin = async () => {
+    if (!isAdmin) return;
+    const [ov, tRes, prRes] = await Promise.all([
+      apiAdminOverview(),
+      apiListTeachers(),
+      apiGetPointRules(),
+    ]);
+    setAdminOverview(ov);
+    setTeachers(tRes.teachers);
+    setPointRules(prRes.rules);
+    const map: Record<string, number> = {};
+    for (const r of prRes.rules) map[r.rule_key] = r.points;
+    setEditedPoints(map);
+  };
+
+  useEffect(() => {
+    loadClasses().catch((e) => flash(e.message));
+    loadStore().catch(() => {});
+    if (isAdmin) loadAdmin().catch(() => {});
+  }, []);
+
+  const selectedClass = useMemo(
+    () => classes.find((c) => c.id === selectedClassId) ?? null,
+    [classes, selectedClassId]
+  );
+
+  const inspectedProblem = useMemo(() => {
+    const mod = ALL_MODULES.find((m) => m.id === inspectModuleId) ?? ALL_MODULES[0];
+    return mod.generateProblem(inspectCode || '100001', inspectIndex);
+  }, [inspectCode, inspectModuleId, inspectIndex]);
+
+  const handleSelectClass = async (id: string) => {
+    setSelectedClassId(id);
+    const res = await apiListClassAccounts(id);
+    setClassStudents(res.accounts);
+  };
+
+  const handleCreateClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newClassName.trim()) return;
+    try {
+      const res = await apiCreateClass({
+        name: newClassName.trim(),
+        classSize: newClassSize,
+        prefix: newClassPrefix,
+        sequential: newClassSequential,
+        enabledApps: newClassApps,
+      });
+      setNewClassName('');
+      flash(`Created "${res.class.name}" with ${res.createdAccounts.length} numeric accounts! Export CSV to save passwords offline.`);
+      await loadClasses(res.class.id);
+    } catch (err) {
+      flash((err as Error).message);
+    }
+  };
+
+  const handleToggleClassApp = async (appId: AppId) => {
+    if (!selectedClass) return;
+    const has = selectedClass.enabledApps.includes(appId);
+    const next = has
+      ? selectedClass.enabledApps.filter((a) => a !== appId)
+      : [...selectedClass.enabledApps, appId];
+    await apiUpdateClassApps(selectedClass.id, next);
+    flash(`Updated class apps for "${selectedClass.name}".`);
+    await loadClasses(selectedClass.id);
+  };
+
+  const handleAddAccounts = async () => {
+    if (!selectedClass) return;
+    const res = await apiAddClassAccounts(selectedClass.id, {
+      count: addCount,
+      prefix: newClassPrefix,
+      sequential: newClassSequential,
+    });
+    flash(`Added ${res.createdAccounts.length} account(s) to "${selectedClass.name}".`);
+    await loadClasses(selectedClass.id);
+  };
+
+  const handleUserAppOverride = async (accountNumber: string, appId: AppId, value: string) => {
+    const enabled = value === 'inherit' ? null : value === 'on';
+    await apiSetUserAppOverride(accountNumber, appId, enabled);
+    await loadClasses(selectedClassId);
+    flash(`Updated ${appId} override for account #${accountNumber}.`);
+  };
+
+  const handleResetPassword = async (accountNumber: string) => {
+    const res = await apiResetAccountPassword(accountNumber);
+    flash(`Password reset for #${accountNumber} → ${res.newPassword}`);
+    await loadClasses(selectedClassId);
+  };
+
+  const handleDeleteAccount = async (accountNumber: string) => {
+    await apiDeleteAccount(accountNumber);
+    flash(`Deleted account #${accountNumber}.`);
+    await loadClasses(selectedClassId);
+  };
+
+  const handleOpenAnalytics = async (accountNumber: string) => {
+    setAnalyticsAcctNum(accountNumber);
+    setActiveTab('analytics');
+    try {
+      const res = await apiGetAccountAnalytics(accountNumber);
+      setAnalyticsData(res);
+    } catch (err) {
+      flash((err as Error).message);
+    }
+  };
+
+  const handleCreateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!itemTitle.trim()) return;
+    try {
+      await apiCreateStoreItem({
+        title: itemTitle.trim(),
+        description: itemDesc.trim(),
+        costPoints: itemCost,
+        stock: itemStock.trim() === '' ? null : Number(itemStock),
+      });
+      setItemTitle('');
+      setItemDesc('');
+      setItemCost(50);
+      setItemStock('');
+      flash('Added new reward to your Classroom Store.');
+      await loadStore();
+    } catch (err) {
+      flash((err as Error).message);
+    }
+  };
+
+  const handleToggleItemActive = async (item: StoreItem) => {
+    await apiUpdateStoreItem(item.id, { active: item.active !== 1 });
+    await loadStore();
+  };
+
+  const handleDeleteItem = async (itemId: string) => {
+    await apiDeleteStoreItem(itemId);
+    await loadStore();
+  };
+
+  const handleResolveRedemption = async (id: string, status: 'fulfilled' | 'cancelled') => {
+    await apiResolveRedemption(id, status);
+    flash(status === 'fulfilled' ? 'Marked redemption as fulfilled.' : 'Cancelled redemption and refunded points.');
+    await loadStore();
+  };
+
+  const handleGenerateTeachers = async () => {
+    const res = await apiCreateTeachers(newTeacherCount, '8');
+    flash(`Generated ${res.created.length} teacher account(s): ${res.created.map((c) => `${c.accountNumber}/${c.password}`).join(', ')}`);
+    await loadAdmin();
+  };
+
+  const handleSavePointRules = async () => {
+    const payload = Object.entries(editedPoints).map(([rule_key, points]) => ({ rule_key, points }));
+    await apiUpdatePointRules(payload);
+    flash('Saved Platform Point rules across all apps!');
+    await loadAdmin();
+  };
+
+  const faState = useMemo(() => {
+    const raw = analyticsData?.apps['financial-algebra']?.state as SimulatorState | undefined;
+    return raw ? normalizeSimulatorState(raw) : null;
+  }, [analyticsData]);
+
+  const faSummary = useMemo(() => (faState ? computeAccountSummaryStats(faState) : null), [faState]);
+  const a2State = (analyticsData?.apps['algebra2-practice']?.state as Algebra2State | undefined) ?? null;
+  const g24State = (analyticsData?.apps['game-24']?.state as Game24State | undefined) ?? null;
+
+  return (
+    <div className="min-h-screen bg-slate-100 overflow-x-hidden">
+      <header className="bg-slate-900 text-white px-4 py-3 sticky top-0 z-30">
+        <div className="max-w-[1366px] mx-auto space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-lg bg-indigo-500 flex items-center justify-center font-black text-xs">
+                {isAdmin ? 'ADM' : 'TCH'}
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-sm">
+                    {isAdmin ? 'Admin Platform Console' : 'Teacher Classroom Dashboard'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px] font-mono text-emerald-300">
+                    #{user.accountNumber}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-indigo-600/40 text-indigo-200 text-[10px] font-bold uppercase">
+                    {user.role}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Zero-PII Server Backend • Account Numbers Only
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  loadClasses().catch(() => {});
+                  loadStore().catch(() => {});
+                  if (isAdmin) loadAdmin().catch(() => {});
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
+              <button
+                type="button"
+                onClick={onOpenChangePassword}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-amber-300" /> Password
+              </button>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Sign Out
+              </button>
+            </div>
+          </div>
+
+          <nav className="flex items-center gap-1 overflow-x-auto pt-1 border-t border-slate-800">
+            {[
+              { id: 'classes' as const, label: 'Classes & Accounts', icon: Users },
+              { id: 'analytics' as const, label: 'Student Analytics', icon: BarChart3 },
+              { id: 'store' as const, label: 'Classroom Store', icon: ShoppingBag },
+              { id: 'answerKeys' as const, label: 'Worked Answer Keys', icon: FileSearch },
+              ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin Controls', icon: Settings }] : []),
+            ].map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                  activeTab === id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {label}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </header>
+
+      {toast && (
+        <div className="fixed bottom-4 right-4 z-50 bg-slate-900 text-emerald-300 text-xs font-mono px-4 py-2.5 rounded-lg shadow-lg border border-emerald-500/40 max-w-md">
+          {toast}
+        </div>
+      )}
+
+      <main className="max-w-[1366px] mx-auto p-4 space-y-4">
+        {/* TAB 1: CLASSES & ACCOUNTS */}
+        {activeTab === 'classes' && (
+          <>
+            {/* Create Class & Batch Generate Accounts */}
+            <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-indigo-600" />
+                Create a Class & Batch-Generate Student Accounts
+              </h2>
+              <form onSubmit={handleCreateClass} className="grid grid-cols-1 md:grid-cols-6 gap-2.5 items-end bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <div className="md:col-span-2">
+                  <label className="block text-[10px] uppercase font-bold text-slate-600 mb-1">Class Name</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., Period 3 — Algebra 2"
+                    value={newClassName}
+                    onChange={(e) => setNewClassName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-slate-600 mb-1">Class Size (Accounts)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={newClassSize}
+                    onChange={(e) => setNewClassSize(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-slate-600 mb-1">Numeric Prefix (Opt.)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., 2603"
+                    value={newClassPrefix}
+                    onChange={(e) => setNewClassPrefix(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono"
+                  />
+                </div>
+                <div className="flex items-center py-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newClassSequential}
+                      onChange={(e) => setNewClassSequential(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600"
+                    />
+                    Sequential IDs
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  className="py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Create Class
+                </button>
+                <div className="md:col-span-6 flex flex-wrap items-center gap-3 pt-1 border-t border-slate-200 text-xs">
+                  <span className="font-bold text-slate-600">Starting Enabled Apps:</span>
+                  {apps.map((a) => (
+                    <label key={a.id} className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newClassApps.includes(a.id)}
+                        onChange={(e) =>
+                          setNewClassApps((prev) =>
+                            e.target.checked ? [...prev, a.id] : prev.filter((id) => id !== a.id)
+                          )
+                        }
+                      />
+                      {a.shortName}
+                    </label>
+                  ))}
+                </div>
+              </form>
+            </section>
+
+            {/* Class Selector, Batch App Toggles & Student Roster */}
+            <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="text-xs font-bold text-slate-700">Active Class:</label>
+                  <select
+                    value={selectedClassId}
+                    onChange={(e) => handleSelectClass(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.studentCount} students)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedClass && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={addCount}
+                        onChange={(e) => setAddCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                        className="w-16 rounded-lg border border-slate-300 px-2 py-1 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddAccounts}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        + Add Accounts
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadAuthenticatedCsv(
+                          `/api/classes/${encodeURIComponent(selectedClass.id)}/accounts.csv`,
+                          `class-${selectedClass.id}-accounts-key.csv`
+                        ).catch((e) => flash(e.message))
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Export Offline CSV Key
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Batch App Toggles for Entire Class */}
+              {selectedClass && (
+                <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-3 flex flex-wrap items-center gap-3">
+                  <span className="text-xs font-bold text-indigo-900">Class-Wide App Visibility:</span>
+                  {apps.map((a) => {
+                    const enabled = selectedClass.enabledApps.includes(a.id);
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => handleToggleClassApp(a.id)}
+                        className={`px-3 py-1 rounded-full text-xs font-bold border transition cursor-pointer ${
+                          enabled
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-slate-500 border-slate-300'
+                        }`}
+                      >
+                        {a.shortName}: {enabled ? 'ON' : 'OFF'}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Student Table with Per-Student App Overrides */}
+              <div className="overflow-x-auto">
+                {classStudents.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+                    No student accounts in this class yet. Use “+ Add Accounts” above to generate them.
+                  </div>
+                ) : (
+                  <table className="w-full text-[11px] border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 text-left text-slate-700">
+                        <th className="p-2 border border-slate-200">Account #</th>
+                        <th className="p-2 border border-slate-200">Initial PW / Status</th>
+                        <th className="p-2 border border-slate-200 text-right">Points</th>
+                        {apps.map((a) => (
+                          <th key={a.id} className="p-2 border border-slate-200 text-center">
+                            {a.shortName}
+                          </th>
+                        ))}
+                        <th className="p-2 border border-slate-200 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {classStudents.map((st) => (
+                        <tr key={st.accountNumber} className="hover:bg-slate-50">
+                          <td className="p-2 border border-slate-200 font-mono font-bold text-slate-900">
+                            {st.accountNumber}
+                          </td>
+                          <td className="p-2 border border-slate-200 font-mono">
+                            {st.passwordChanged ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-sans font-bold">
+                                Changed
+                              </span>
+                            ) : (
+                              <span className="text-indigo-800">{st.initialPassword}</span>
+                            )}
+                          </td>
+                          <td className="p-2 border border-slate-200 text-right font-bold text-amber-700 tabular-nums">
+                            {st.platformPoints}
+                          </td>
+                          {apps.map((a) => {
+                            const ov = st.appOverrides[a.id];
+                            const val = ov === undefined ? 'inherit' : ov ? 'on' : 'off';
+                            return (
+                              <td key={a.id} className="p-1.5 border border-slate-200 text-center">
+                                <select
+                                  value={val}
+                                  onChange={(e) => handleUserAppOverride(st.accountNumber, a.id, e.target.value)}
+                                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    val === 'on'
+                                      ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                                      : val === 'off'
+                                        ? 'bg-rose-50 border-rose-400 text-rose-800'
+                                        : 'bg-white border-slate-300 text-slate-600'
+                                  }`}
+                                >
+                                  <option value="inherit">
+                                    Inherit ({st.classApps.includes(a.id) ? 'ON' : 'OFF'})
+                                  </option>
+                                  <option value="on">Force ON</option>
+                                  <option value="off">Force OFF</option>
+                                </select>
+                              </td>
+                            );
+                          })}
+                          <td className="p-2 border border-slate-200 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAnalytics(st.accountNumber)}
+                                className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-semibold cursor-pointer"
+                              >
+                                Analytics
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleResetPassword(st.accountNumber)}
+                                className="px-2 py-1 rounded border border-slate-300 hover:bg-slate-100 text-[10px] font-semibold cursor-pointer"
+                              >
+                                Reset PW
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAccount(st.accountNumber)}
+                                className="p-1 rounded border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                CSV includes a blank <code className="bg-slate-100 px-1 rounded">offline_student_name</code> column so you can map account numbers to students securely offline.
+              </p>
+            </section>
+          </>
+        )}
+
+        {/* TAB 2: MULTI-APP STUDENT ANALYTICS */}
+        {activeTab === 'analytics' && (
+          <section className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-bold text-slate-700">Student Account #:</label>
+                <select
+                  value={analyticsAcctNum}
+                  onChange={(e) => handleOpenAnalytics(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono font-bold"
+                >
+                  {classStudents.map((s) => (
+                    <option key={s.accountNumber} value={s.accountNumber}>
+                      #{s.accountNumber} ({s.platformPoints} pts)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {analyticsData && (
+                <div className="inline-flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1 text-xs font-bold text-amber-900">
+                  <Coins className="w-4 h-4 text-amber-500" />
+                  {analyticsData.user.platformPoints} Platform Points • {analyticsData.user.loginCount} Logins
+                </div>
+              )}
+            </div>
+
+            {!analyticsData ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+                Select a student account from the Classes & Accounts tab (click “Analytics”) to view full multi-app stats.
+              </div>
+            ) : (
+              <>
+                {/* App 1: Financial Algebra */}
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2">
+                  <h3 className="text-sm font-bold text-slate-900">1. Financial Algebra Simulator</h3>
+                  {!faState || !faSummary ? (
+                    <p className="text-xs text-slate-500">No activity recorded yet.</p>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
+                        <div className="bg-indigo-50 border border-indigo-200 rounded p-2"><strong>Tier {faState.currentTier}</strong> • {faState.masteryPoints} MP</div>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded p-2">Cash: <strong>{formatCurrency(faState.cashCents, true)}</strong></div>
+                        <div className="bg-slate-50 border border-slate-200 rounded p-2">Accuracy: <strong>{faSummary.accuracyPct}%</strong></div>
+                        <div className="bg-slate-50 border border-slate-200 rounded p-2">1st-Try: <strong>{faSummary.firstTryPct}%</strong></div>
+                        <div className="bg-amber-50 border border-amber-200 rounded p-2">Drift: <strong>{faSummary.totalRoundingDrift}</strong></div>
+                        <div className="bg-rose-50 border border-rose-200 rounded p-2">Errors: <strong>{faSummary.totalConceptualErrors}</strong></div>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 text-left">
+                              <th className="p-1.5 border border-slate-200">Skill</th>
+                              <th className="p-1.5 border border-slate-200">Cleared</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Attempts</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Exact</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Drift</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Errors</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Time</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ALL_MODULES.map((m) => {
+                              const p = normalizeModuleProgress(faState.moduleProgress[m.id]);
+                              return (
+                                <tr key={m.id}>
+                                  <td className="p-1.5 border border-slate-200"><strong className="font-mono">{m.code}</strong> {m.title}</td>
+                                  <td className="p-1.5 border border-slate-200">{p.solvedIndices.length}/3</td>
+                                  <td className="p-1.5 border border-slate-200 text-right">{p.attempts}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right text-emerald-700">{p.exactMatches}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right text-amber-700">{p.roundingDriftHits}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right text-rose-700">{p.conceptualErrors + p.checkpointErrors}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right">{formatDuration(p.timeSpentSeconds)}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* App 2 & 3 Side-by-side */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2">
+                    <h3 className="text-sm font-bold text-slate-900">2. Algebra 2 Practice Webapp</h3>
+                    {!a2State ? (
+                      <p className="text-xs text-slate-500">No activity recorded yet.</p>
+                    ) : (
+                      <>
+                        <div className="text-xs text-slate-700">
+                          Solved: <strong>{a2State.totalSolved}</strong> / {a2State.totalAttempts} attempts • Best Streak: <strong>{a2State.bestStreak}</strong>
+                        </div>
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 text-left">
+                              <th className="p-1.5 border border-slate-200">Skill Track</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Correct</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Attempts</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Best Streak</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ALGEBRA2_SKILLS.map((sk) => {
+                              const st = a2State.skills?.[sk.id] ?? { correct: 0, attempts: 0, bestStreak: 0 };
+                              return (
+                                <tr key={sk.id}>
+                                  <td className="p-1.5 border border-slate-200 font-medium">{sk.shortLabel}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right text-emerald-700 font-bold">{st.correct}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right">{st.attempts}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right">{st.bestStreak}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2">
+                    <h3 className="text-sm font-bold text-slate-900">3. 24 Game Applet</h3>
+                    {!g24State ? (
+                      <p className="text-xs text-slate-500">No activity recorded yet.</p>
+                    ) : (
+                      <>
+                        <div className="text-xs text-slate-700">
+                          Solved: <strong>{g24State.totalSolved}</strong> / {g24State.totalAttempts} • Best Streak: <strong>{g24State.bestStreak}</strong> • Avg Time:{' '}
+                          <strong>{g24State.totalSolved > 0 ? `${Math.round(g24State.totalSolveSeconds / g24State.totalSolved)}s` : '—'}</strong>
+                        </div>
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 text-left">
+                              <th className="p-1.5 border border-slate-200">Difficulty</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Solved</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Attempts</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(['easy', 'medium', 'hard'] as const).map((d) => (
+                              <tr key={d}>
+                                <td className="p-1.5 border border-slate-200 capitalize font-medium">{d}</td>
+                                <td className="p-1.5 border border-slate-200 text-right text-emerald-700 font-bold">{g24State.byDifficulty?.[d]?.solved ?? 0}</td>
+                                <td className="p-1.5 border border-slate-200 text-right">{g24State.byDifficulty?.[d]?.attempts ?? 0}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* TAB 3: CLASSROOM STORE MANAGER */}
+        {activeTab === 'store' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+              <h2 className="text-sm font-bold text-slate-900">Your Classroom Store Items</h2>
+              <form onSubmit={handleCreateItem} className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <input
+                  type="text"
+                  placeholder="Reward title (e.g., Homework Pass)"
+                  value={itemTitle}
+                  onChange={(e) => setItemTitle(e.target.value)}
+                  className="sm:col-span-2 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  required
+                />
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Cost (pts)"
+                  value={itemCost}
+                  onChange={(e) => setItemCost(Math.max(1, Number(e.target.value) || 1))}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                  required
+                />
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="Stock (blank = ∞)"
+                  value={itemStock}
+                  onChange={(e) => setItemStock(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                />
+                <input
+                  type="text"
+                  placeholder="Short description for students..."
+                  value={itemDesc}
+                  onChange={(e) => setItemDesc(e.target.value)}
+                  className="sm:col-span-3 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-1.5 cursor-pointer"
+                >
+                  + Add Reward
+                </button>
+              </form>
+
+              <div className="divide-y divide-slate-100">
+                {storeItems.map((it) => (
+                  <div key={it.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        {it.title}{' '}
+                        <span className="ml-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px]">
+                          {it.cost_points} pts
+                        </span>
+                      </div>
+                      <div className="text-slate-600 text-[11px]">{it.description}</div>
+                      <div className="text-[10px] text-slate-400">Stock: {it.stock === null ? 'Unlimited' : it.stock}</div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleItemActive(it)}
+                        className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                          it.active === 1 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {it.active === 1 ? 'Active' : 'Hidden'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteItem(it.id)}
+                        className="p-1 rounded border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2">
+              <h2 className="text-sm font-bold text-slate-900">Student Redemptions Queue</h2>
+              {redemptions.length === 0 ? (
+                <p className="text-xs text-slate-500">No redemptions yet.</p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {redemptions.map((r) => (
+                    <div key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div className="font-bold text-slate-900">
+                          #{r.student_account_number} — {r.item_title}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {r.cost_points} pts • {r.status.toUpperCase()}
+                        </div>
+                      </div>
+                      {r.status === 'pending' && (
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleResolveRedemption(r.id, 'fulfilled')}
+                            className="p-1 rounded bg-emerald-600 text-white cursor-pointer"
+                            title="Mark fulfilled"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleResolveRedemption(r.id, 'cancelled')}
+                            className="p-1 rounded bg-rose-600 text-white cursor-pointer"
+                            title="Cancel & refund points"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* TAB 4: WORKED ANSWER KEYS */}
+        {activeTab === 'answerKeys' && (
+          <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+            <h2 className="text-sm font-bold text-slate-900">Financial Algebra Worked Answer Key Inspector</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <input
+                type="text"
+                value={inspectCode}
+                onChange={(e) => setInspectCode(e.target.value.toUpperCase())}
+                placeholder="Account # or code"
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono uppercase"
+              />
+              <select
+                value={inspectModuleId}
+                onChange={(e) => setInspectModuleId(e.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white"
+              >
+                {ALL_MODULES.map((m) => (
+                  <option key={m.id} value={m.id}>{m.code} — {m.title}</option>
+                ))}
+              </select>
+              <select
+                value={inspectIndex}
+                onChange={(e) => setInspectIndex(Number(e.target.value))}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white"
+              >
+                <option value={0}>P1 (Worked Pair)</option>
+                <option value={1}>P2 (Backward Fade)</option>
+                <option value={2}>P3 (Independent Paper Proof)</option>
+              </select>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-2">
+              <div className="flex justify-between font-mono font-bold text-indigo-800">
+                <span>Log Entry #{inspectedProblem.logEntryId}</span>
+                <span>{inspectedProblem.teacherWorkedKey.formulaUsed}</span>
+              </div>
+              <p className="font-medium text-slate-800">{inspectedProblem.prompt}</p>
+              <ol className="list-decimal list-inside font-mono text-[11px] space-y-0.5 text-slate-700">
+                {inspectedProblem.teacherWorkedKey.steps.map((s) => <li key={s}>{s}</li>)}
+              </ol>
+              <div className="font-bold text-emerald-800">
+                Exact Key: {inspectedProblem.teacherWorkedKey.finalAnswerFormatted}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 5: ADMIN-ONLY CONTROLS */}
+        {activeTab === 'admin' && isAdmin && (
+          <div className="space-y-4">
+            {adminOverview && (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-slate-500">Teachers</div><div className="text-xl font-black">{adminOverview.teachers}</div></div>
+                <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-slate-500">Classes</div><div className="text-xl font-black">{adminOverview.classes}</div></div>
+                <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-slate-500">Students</div><div className="text-xl font-black">{adminOverview.students}</div></div>
+                <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-slate-500">Points Awarded</div><div className="text-xl font-black text-amber-700">{adminOverview.totalPointsAwarded}</div></div>
+                <div className="bg-white border border-slate-200 rounded-xl p-3"><div className="text-slate-500">Redemptions</div><div className="text-xl font-black text-emerald-700">{adminOverview.totalRedemptions}</div></div>
+              </div>
+            )}
+
+            {/* Teacher Account Generator */}
+            <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900">Teacher Account Management</h2>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={25}
+                    value={newTeacherCount}
+                    onChange={(e) => setNewTeacherCount(Math.max(1, Math.min(25, Number(e.target.value) || 1)))}
+                    className="w-16 rounded border border-slate-300 px-2 py-1 text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleGenerateTeachers}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    + Generate Teacher(s)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadAuthenticatedCsv('/api/admin/teachers.csv', 'teachers-key.csv')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export Teachers CSV
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-left">
+                      <th className="p-2 border border-slate-200">Account #</th>
+                      <th className="p-2 border border-slate-200">Initial Password</th>
+                      <th className="p-2 border border-slate-200">Classes</th>
+                      <th className="p-2 border border-slate-200">Students</th>
+                      <th className="p-2 border border-slate-200">Logins</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {teachers.map((t) => (
+                      <tr key={t.accountNumber}>
+                        <td className="p-2 border border-slate-200 font-mono font-bold">{t.accountNumber}</td>
+                        <td className="p-2 border border-slate-200 font-mono">{t.passwordChanged ? 'Changed' : t.initialPassword}</td>
+                        <td className="p-2 border border-slate-200">{t.classCount}</td>
+                        <td className="p-2 border border-slate-200">{t.studentCount}</td>
+                        <td className="p-2 border border-slate-200">{t.loginCount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* Platform Point Rules Editor */}
+            <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Platform Point Rules (Across All 3 Apps)</h2>
+                  <p className="text-xs text-slate-600">Assign how many Platform Points students earn for each task or goal.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSavePointRules}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Save Point Rules
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-left">
+                      <th className="p-2 border border-slate-200">App</th>
+                      <th className="p-2 border border-slate-200">Task / Goal</th>
+                      <th className="p-2 border border-slate-200">Description</th>
+                      <th className="p-2 border border-slate-200 w-28 text-right">Points</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pointRules.map((r) => (
+                      <tr key={r.rule_key}>
+                        <td className="p-2 border border-slate-200 font-mono text-[10px]">{r.app_id}</td>
+                        <td className="p-2 border border-slate-200 font-semibold">{r.label}</td>
+                        <td className="p-2 border border-slate-200 text-slate-600">{r.description}</td>
+                        <td className="p-2 border border-slate-200 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            max={10000}
+                            value={editedPoints[r.rule_key] ?? r.points}
+                            onChange={(e) =>
+                              setEditedPoints((prev) => ({
+                                ...prev,
+                                [r.rule_key]: Math.max(0, Number(e.target.value) || 0),
+                              }))
+                            }
+                            className="w-20 rounded border border-slate-300 px-2 py-1 text-right font-mono font-bold"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};

@@ -1,15 +1,16 @@
 import React from 'react';
 import {
+  ArrowLeft,
   Award,
   BookMarked,
   Briefcase,
   Calculator,
+  Coins,
   Download,
   FileCheck2,
   KeyRound,
   LineChart,
   LogOut,
-  Shield,
   Wallet,
 } from 'lucide-react';
 import { ALL_TIERS, getTierById } from '../curriculum';
@@ -23,9 +24,10 @@ interface TopBarProps {
   activeTab: AppTab;
   onChangeTab: (tab: AppTab) => void;
   onExportSave: () => void;
-  onOpenTeacher: () => void;
+  onBackToHub: () => void;
   onSwitchSession: () => void;
   onOpenChangePassword?: () => void;
+  platformPoints: number;
   selectedTierId: number;
   onSelectTier: (tierId: number) => void;
 }
@@ -43,9 +45,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onChangeTab,
   onExportSave,
-  onOpenTeacher,
+  onBackToHub,
   onSwitchSession,
   onOpenChangePassword,
+  platformPoints,
   selectedTierId,
   onSelectTier,
 }) => {
@@ -58,6 +61,13 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Top HUD row */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBackToHub}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Hub
+            </button>
             <div className="w-8 h-8 rounded-lg bg-indigo-500 flex items-center justify-center font-black text-sm shrink-0">
               L2L
             </div>
@@ -101,6 +111,11 @@ export const TopBar: React.FC<TopBarProps> = ({
               </div>
             </div>
 
+            <div className="flex items-center gap-1.5 bg-slate-800/90 border border-indigo-400/30 rounded-lg px-2.5 py-1">
+              <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="text-xs font-bold tabular-nums text-amber-200">{platformPoints} pts</span>
+            </div>
+
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -124,17 +139,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               )}
               <button
                 type="button"
-                onClick={onOpenTeacher}
-                title="Admin / Teacher Dashboard"
-                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 cursor-pointer"
-              >
-                <Shield className="w-3.5 h-3.5 text-sky-400" />
-                Admin
-              </button>
-              <button
-                type="button"
                 onClick={onSwitchSession}
-                title="Sign out / Switch student code"
+                title="Sign out"
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />

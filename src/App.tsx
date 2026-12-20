@@ -1,258 +1,374 @@
-import React, { useCallback, useEffect, useReducer, useState } from 'react';
+import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import {
+  apiAwardPoints,
+  apiGetAppState,
+  apiLogout,
+  apiMe,
+  apiSaveAppState,
+  getAuthToken,
+  setAuthToken,
+  type AppCatalogEntry,
+  type AppId,
+  type PlatformUser,
+} from './api/client';
+import { Algebra2App } from './apps/algebra2/Algebra2App';
+import { Game24App } from './apps/game24/Game24App';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { CheckpointDossier } from './components/CheckpointDossier';
 import { FormulaPlaybook } from './components/FormulaPlaybook';
 import { InteractiveCharts } from './components/InteractiveCharts';
 import { LiveSimulator } from './components/LiveSimulator';
+import { PlatformLogin } from './components/PlatformLogin';
 import { PracticeArena } from './components/PracticeArena';
-import { SessionGate } from './components/SessionGate';
-import { TeacherConsole } from './components/TeacherConsole';
+import { StaffDashboard } from './components/StaffDashboard';
+import { StudentHub } from './components/StudentHub';
+import { StudentStore } from './components/StudentStore';
 import { TopBar, type AppTab } from './components/TopBar';
 import { getTierById } from './curriculum';
 import {
-  getAccountByNumber,
-  getActiveAccountNumber,
-  setActiveAccountNumber,
-  syncAccountState,
-  type StudentAccount,
-} from './state/accounts';
-import {
-  clearPersistedState,
   createExportEnvelope,
   createInitialState,
   encodeEnvelopeBase64,
-  loadPersistedState,
-  savePersistedState,
+  normalizeSimulatorState,
   simulatorReducer,
   type SimulatorState,
 } from './state/store';
 
-function loadInitialSession(): { activeAccountNumber: string | null; state: SimulatorState | null } {
-  const acctNum = getActiveAccountNumber();
-  if (acctNum) {
-    const acct = getAccountByNumber(acctNum);
-    if (acct) {
-      return { activeAccountNumber: acct.accountNumber, state: acct.state };
-    }
-    setActiveAccountNumber(null);
-  }
-  const guest = loadPersistedState();
-  return { activeAccountNumber: null, state: guest };
-}
+type StudentView = 'hub' | 'store' | AppId;
 
 export const App: React.FC = () => {
-  const [route, setRoute] = useState<'app' | 'teacher'>(() =>
-    window.location.hash === '#/teacher' ? 'teacher' : 'app'
-  );
-  const initial = loadInitialSession();
-  const [activeAccountNumber, setActiveAcct] = useState<string | null>(initial.activeAccountNumber);
-  const [sessionActive, setSessionActive] = useState<boolean>(() => Boolean(initial.state));
-  const [state, dispatch] = useReducer(
+  const [booting, setBooting] = useState(true);
+  const [user, setUser] = useState<PlatformUser | null>(null);
+  const [apps, setApps] = useState<AppCatalogEntry[]>([]);
+  const [studentView, setStudentView] = useState<StudentView>('hub');
+  const [showChangePassword, setShowChangePassword] = useState(false);
+
+  // Financial Algebra Simulator state (synced to backend app_progress)
+  const [faLoaded, setFaLoaded] = useState(false);
+  const [faState, dispatch] = useReducer(
     simulatorReducer,
     undefined,
-    () => initial.state ?? createInitialState('FA26-DEMO-01')
+    () => createInitialState('100001')
   );
   const [activeTab, setActiveTab] = useState<AppTab>('practice');
-  const [selectedTierId, setSelectedTierId] = useState<number>(() => state.currentTier);
-  const [selectedModuleId, setSelectedModuleId] = useState<string>(
-    () => getTierById(state.currentTier).modules[0].id
-  );
-  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [selectedTierId, setSelectedTierId] = useState<number>(1);
+  const [selectedModuleId, setSelectedModuleId] = useState<string>('T1-M1');
   const [exportToast, setExportToast] = useState<string | null>(null);
+  const skipNextSaveRef = useRef(true);
 
+  const flash = (msg: string) => {
+    setExportToast(msg);
+    setTimeout(() => setExportToast(null), 4000);
+  };
+
+  // Restore session from server on page load
   useEffect(() => {
-    const onHash = () => setRoute(window.location.hash === '#/teacher' ? 'teacher' : 'app');
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    const token = getAuthToken();
+    if (!token) {
+      setBooting(false);
+      return;
+    }
+    apiMe()
+      .then((res) => {
+        setUser(res.user);
+        setApps(res.apps);
+      })
+      .catch(() => {
+        setAuthToken(null);
+      })
+      .finally(() => setBooting(false));
   }, []);
 
+  // Load Financial Algebra progress when student enters it
   useEffect(() => {
-    if (!sessionActive) return;
-    if (activeAccountNumber) {
-      syncAccountState(activeAccountNumber, state);
-    } else {
-      savePersistedState(state);
+    if (!user || user.role !== 'student' || studentView !== 'financial-algebra') return;
+    let active = true;
+    setFaLoaded(false);
+    skipNextSaveRef.current = true;
+    apiGetAppState<SimulatorState>('financial-algebra')
+      .then((res) => {
+        if (!active) return;
+        const loaded = res.state
+          ? normalizeSimulatorState(res.state)
+          : createInitialState(user.accountNumber);
+        dispatch({ type: 'LOAD_STATE', state: loaded });
+        setSelectedTierId(loaded.currentTier);
+        setSelectedModuleId(getTierById(loaded.currentTier).modules[0].id);
+      })
+      .catch(() => {
+        if (!active) return;
+        dispatch({ type: 'LOAD_STATE', state: createInitialState(user.accountNumber) });
+      })
+      .finally(() => {
+        if (active) setFaLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.accountNumber, user?.role, studentView]);
+
+  // Persist Financial Algebra state changes to server
+  useEffect(() => {
+    if (!user || user.role !== 'student' || studentView !== 'financial-algebra' || !faLoaded) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
     }
-  }, [state, sessionActive, activeAccountNumber]);
+    apiSaveAppState('financial-algebra', faState).catch(() => {});
+  }, [faState, user, studentView, faLoaded]);
 
-  const handleOpenTeacher = () => {
-    window.location.hash = '#/teacher';
-    setRoute('teacher');
+  const handleLogin = (loggedInUser: PlatformUser, catalog: AppCatalogEntry[]) => {
+    setUser(loggedInUser);
+    setApps(catalog);
+    setStudentView('hub');
   };
 
-  const handleBackFromTeacher = () => {
-    window.location.hash = '';
-    setRoute('app');
-  };
-
-  const handleAccountLogin = (account: StudentAccount) => {
-    setActiveAccountNumber(account.accountNumber);
-    setActiveAcct(account.accountNumber);
-    dispatch({ type: 'LOAD_STATE', state: account.state });
-    setSelectedTierId(account.state.currentTier);
-    setSelectedModuleId(getTierById(account.state.currentTier).modules[0].id);
-    setSessionActive(true);
-    setActiveTab('practice');
-  };
-
-  const handleStartGuest = (studentCode: string) => {
-    setActiveAccountNumber(null);
-    setActiveAcct(null);
-    const fresh = createInitialState(studentCode);
-    dispatch({ type: 'LOAD_STATE', state: fresh });
-    savePersistedState(fresh);
-    setSelectedTierId(1);
-    setSelectedModuleId('T1-M1');
-    setSessionActive(true);
-    setActiveTab('practice');
-  };
-
-  const handleImport = (imported: SimulatorState) => {
-    setActiveAccountNumber(null);
-    setActiveAcct(null);
-    dispatch({ type: 'LOAD_STATE', state: imported });
-    savePersistedState(imported);
-    setSelectedTierId(imported.currentTier);
-    setSelectedModuleId(getTierById(imported.currentTier).modules[0].id);
-    setSessionActive(true);
-    setActiveTab('practice');
-  };
-
-  const handleSwitchSession = () => {
-    if (activeAccountNumber) {
-      syncAccountState(activeAccountNumber, state);
+  const handleLogout = async () => {
+    try {
+      await apiLogout();
+    } catch {
+      // Ignore network errors on logout
     }
-    setActiveAccountNumber(null);
-    setActiveAcct(null);
-    clearPersistedState();
+    setAuthToken(null);
+    setUser(null);
+    setStudentView('hub');
     setShowChangePassword(false);
-    setSessionActive(false);
   };
+
+  const handlePointsUpdated = useCallback((newPoints: number) => {
+    setUser((prev) => (prev ? { ...prev, platformPoints: newPoints } : prev));
+  }, []);
+
+  const handleAddTime = useCallback((moduleId: string, seconds: number) => {
+    dispatch({ type: 'ADD_MODULE_TIME', moduleId, seconds });
+  }, []);
 
   const handleSelectTier = (tierId: number) => {
     setSelectedTierId(tierId);
     setSelectedModuleId(getTierById(tierId).modules[0].id);
   };
 
-  const handleAddTime = useCallback((moduleId: string, seconds: number) => {
-    dispatch({ type: 'ADD_MODULE_TIME', moduleId, seconds });
-  }, []);
-
   const handleExportSave = async () => {
-    const envelope = await createExportEnvelope(state);
+    const envelope = await createExportEnvelope(faState);
     const json = JSON.stringify(envelope, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ledger-to-launch-${state.studentCode}-T${state.currentTier}.json`;
+    a.download = `ledger-to-launch-${faState.studentCode}-T${faState.currentTier}.json`;
     a.click();
     URL.revokeObjectURL(url);
-
     try {
       await navigator.clipboard.writeText(encodeEnvelopeBase64(envelope));
     } catch {
       // Ignore clipboard denial
     }
-
-    setExportToast(`Exported verified .json save (SHA-256: ${envelope.checksumSha256.slice(0, 12).toUpperCase()})`);
-    setTimeout(() => setExportToast(null), 4000);
+    flash(`Exported verified .json save (SHA-256: ${envelope.checksumSha256.slice(0, 12).toUpperCase()})`);
   };
 
-  if (route === 'teacher') {
-    return <TeacherConsole onBack={handleBackFromTeacher} />;
+  if (booting) {
+    return (
+      <div className="min-h-screen bg-slate-900 text-slate-300 flex items-center justify-center text-sm font-mono">
+        Connecting to Ledger to Launch server...
+      </div>
+    );
   }
 
-  if (!sessionActive) {
+  if (!user) {
+    return <PlatformLogin onLogin={handleLogin} />;
+  }
+
+  // Staff View (Teacher or Admin)
+  if (user.role === 'teacher' || user.role === 'admin') {
     return (
-      <SessionGate
-        onAccountLogin={handleAccountLogin}
-        onStartGuest={handleStartGuest}
-        onImport={handleImport}
-        onOpenTeacher={handleOpenTeacher}
+      <>
+        <StaffDashboard
+          user={user}
+          apps={apps}
+          onOpenChangePassword={() => setShowChangePassword(true)}
+          onLogout={handleLogout}
+        />
+        {showChangePassword && (
+          <ChangePasswordModal
+            accountNumber={user.accountNumber}
+            onClose={() => setShowChangePassword(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  // Student View: Store
+  if (studentView === 'store') {
+    return (
+      <StudentStore
+        platformPoints={user.platformPoints}
+        classNameLabel={user.className}
+        onPointsUpdated={handlePointsUpdated}
+        onBack={() => setStudentView('hub')}
       />
     );
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50 flex flex-col overflow-x-hidden">
-      <TopBar
-        state={state}
-        activeTab={activeTab}
-        onChangeTab={setActiveTab}
-        onExportSave={handleExportSave}
-        onOpenTeacher={handleOpenTeacher}
-        onSwitchSession={handleSwitchSession}
-        onOpenChangePassword={activeAccountNumber ? () => setShowChangePassword(true) : undefined}
-        selectedTierId={selectedTierId}
-        onSelectTier={handleSelectTier}
+  // Student View: Algebra 2 Practice Webapp
+  if (studentView === 'algebra2-practice') {
+    return (
+      <Algebra2App
+        onBack={() => setStudentView('hub')}
+        onPointsUpdated={handlePointsUpdated}
       />
+    );
+  }
 
-      {showChangePassword && activeAccountNumber && (
+  // Student View: 24 Game Applet
+  if (studentView === 'game-24') {
+    return (
+      <Game24App
+        onBack={() => setStudentView('hub')}
+        onPointsUpdated={handlePointsUpdated}
+      />
+    );
+  }
+
+  // Student View: Financial Algebra Simulator
+  if (studentView === 'financial-algebra') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col overflow-x-hidden">
+        <TopBar
+          state={faState}
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
+          onExportSave={handleExportSave}
+          onBackToHub={() => setStudentView('hub')}
+          onSwitchSession={handleLogout}
+          onOpenChangePassword={() => setShowChangePassword(true)}
+          platformPoints={user.platformPoints}
+          selectedTierId={selectedTierId}
+          onSelectTier={handleSelectTier}
+        />
+
+        {showChangePassword && (
+          <ChangePasswordModal
+            accountNumber={user.accountNumber}
+            onClose={() => setShowChangePassword(false)}
+            onChanged={() => flash('Password updated! Your account number stays locked.')}
+          />
+        )}
+
+        {exportToast && (
+          <div className="no-print fixed bottom-4 right-4 z-40 bg-slate-900 text-emerald-300 text-xs font-mono px-4 py-2.5 rounded-lg shadow-lg border border-emerald-500/40">
+            {exportToast}
+          </div>
+        )}
+
+        <main className="flex-1 pb-8">
+          {!faLoaded ? (
+            <div className="p-8 text-center text-sm text-slate-500">Loading your saved progress...</div>
+          ) : (
+            <>
+              {activeTab === 'practice' && (
+                <PracticeArena
+                  state={faState}
+                  selectedTierId={selectedTierId}
+                  selectedModuleId={selectedModuleId}
+                  onSelectModule={setSelectedModuleId}
+                  onAttempt={(details) => dispatch({ type: 'LOG_ATTEMPT', ...details })}
+                  onAddTime={handleAddTime}
+                  onPracticeWin={async (moduleId, problemIndex, mpEarned, label) => {
+                    const already = faState.moduleProgress[moduleId]?.solvedIndices.includes(problemIndex) ?? false;
+                    dispatch({ type: 'RECORD_PRACTICE_WIN', moduleId, problemIndex, mpEarned, label });
+                    if (!already) {
+                      try {
+                        const ruleKey = problemIndex >= 2 ? 'fa_practice_stage2' : 'fa_practice_stage1';
+                        const award = await apiAwardPoints('financial-algebra', ruleKey, label);
+                        handlePointsUpdated(award.platformPoints);
+                        flash(`+${award.awarded} Platform Points earned!`);
+                      } catch {
+                        // Ignore
+                      }
+                    }
+                  }}
+                />
+              )}
+
+              {activeTab === 'live' && (
+                <LiveSimulator
+                  state={faState}
+                  onLiveWin={async (eventId, mpEarned, cashDeltaCents, label) => {
+                    const already = faState.completedLiveEvents.includes(eventId);
+                    dispatch({ type: 'RECORD_LIVE_WIN', eventId, mpEarned, cashDeltaCents, label });
+                    if (!already) {
+                      try {
+                        const award = await apiAwardPoints('financial-algebra', 'fa_live_event', label);
+                        handlePointsUpdated(award.platformPoints);
+                        flash(`+${award.awarded} Platform Points earned!`);
+                      } catch {
+                        // Ignore
+                      }
+                    }
+                  }}
+                  onLiveMiss={(eventId, moduleId, penaltyCents, label) =>
+                    dispatch({ type: 'RECORD_LIVE_MISS', eventId, moduleId, penaltyCents, label })
+                  }
+                  onJumpToPractice={(tierId, moduleId) => {
+                    setSelectedTierId(tierId);
+                    setSelectedModuleId(moduleId);
+                    setActiveTab('practice');
+                  }}
+                />
+              )}
+
+              {activeTab === 'lab' && <InteractiveCharts />}
+
+              {activeTab === 'playbook' && <FormulaPlaybook />}
+
+              {activeTab === 'checkpoints' && (
+                <CheckpointDossier
+                  state={faState}
+                  onConfirmArtifact={async (artifactNumber, nextTier) => {
+                    const already = faState.confirmedArtifacts.includes(artifactNumber);
+                    dispatch({ type: 'CONFIRM_ARTIFACT', artifactNumber, nextTier });
+                    if (!already) {
+                      try {
+                        const award = await apiAwardPoints(
+                          'financial-algebra',
+                          'fa_artifact_confirm',
+                          `Confirmed Checkpoint Artifact ${artifactNumber}`
+                        );
+                        handlePointsUpdated(award.platformPoints);
+                        flash(`Checkpoint confirmed! +${award.awarded} Platform Points earned!`);
+                      } catch {
+                        // Ignore
+                      }
+                    }
+                  }}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  // Student View: Hub
+  return (
+    <>
+      <StudentHub
+        user={user}
+        apps={apps}
+        onLaunchApp={(appId) => setStudentView(appId)}
+        onOpenStore={() => setStudentView('store')}
+        onOpenChangePassword={() => setShowChangePassword(true)}
+        onLogout={handleLogout}
+      />
+      {showChangePassword && (
         <ChangePasswordModal
-          accountNumber={activeAccountNumber}
+          accountNumber={user.accountNumber}
           onClose={() => setShowChangePassword(false)}
-          onChanged={() => {
-            setExportToast('Password updated! Your account number stays locked.');
-            setTimeout(() => setExportToast(null), 4000);
-          }}
         />
       )}
-
-      {exportToast && (
-        <div className="no-print fixed bottom-4 right-4 z-40 bg-slate-900 text-emerald-300 text-xs font-mono px-4 py-2.5 rounded-lg shadow-lg border border-emerald-500/40">
-          {exportToast}
-        </div>
-      )}
-
-      <main className="flex-1 pb-8">
-        {activeTab === 'practice' && (
-          <PracticeArena
-            state={state}
-            selectedTierId={selectedTierId}
-            selectedModuleId={selectedModuleId}
-            onSelectModule={setSelectedModuleId}
-            onAttempt={(details) =>
-              dispatch({ type: 'LOG_ATTEMPT', ...details })
-            }
-            onAddTime={handleAddTime}
-            onPracticeWin={(moduleId, problemIndex, mpEarned, label) =>
-              dispatch({ type: 'RECORD_PRACTICE_WIN', moduleId, problemIndex, mpEarned, label })
-            }
-          />
-        )}
-
-        {activeTab === 'live' && (
-          <LiveSimulator
-            state={state}
-            onLiveWin={(eventId, mpEarned, cashDeltaCents, label) =>
-              dispatch({ type: 'RECORD_LIVE_WIN', eventId, mpEarned, cashDeltaCents, label })
-            }
-            onLiveMiss={(eventId, moduleId, penaltyCents, label) =>
-              dispatch({ type: 'RECORD_LIVE_MISS', eventId, moduleId, penaltyCents, label })
-            }
-            onJumpToPractice={(tierId, moduleId) => {
-              setSelectedTierId(tierId);
-              setSelectedModuleId(moduleId);
-              setActiveTab('practice');
-            }}
-          />
-        )}
-
-        {activeTab === 'lab' && <InteractiveCharts />}
-
-        {activeTab === 'playbook' && <FormulaPlaybook />}
-
-        {activeTab === 'checkpoints' && (
-          <CheckpointDossier
-            state={state}
-            onConfirmArtifact={(artifactNumber, nextTier) =>
-              dispatch({ type: 'CONFIRM_ARTIFACT', artifactNumber, nextTier })
-            }
-          />
-        )}
-      </main>
-    </div>
+    </>
   );
 };
 
