@@ -163,13 +163,13 @@ export const App: React.FC = () => {
     } catch {
       // Ignore clipboard denial
     }
-    flash(`Exported verified .json save (SHA-256: ${envelope.checksumSha256.slice(0, 12).toUpperCase()})`);
+    flash(`Backup save downloaded (Code: ${envelope.checksumSha256.slice(0, 12).toUpperCase()})`);
   };
 
   if (booting) {
     return (
       <div className="min-h-screen bg-slate-900 text-slate-300 flex items-center justify-center text-sm font-mono">
-        Connecting to Ledger to Launch server...
+        Loading Ledger to Launch...
       </div>
     );
   }

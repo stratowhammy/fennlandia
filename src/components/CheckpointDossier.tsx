@@ -149,7 +149,7 @@ export const CheckpointDossier: React.FC<CheckpointDossierProps> = ({
                 <div className="font-bold">CODE: {state.studentCode}</div>
                 <div>{new Date().toLocaleDateString()}</div>
                 <div className="text-[10px] mt-1 border border-black px-1.5 py-0.5 inline-block">
-                  SHA-256: {shortHash(hashHex)}
+                  Code: {shortHash(hashHex)}
                 </div>
               </div>
             </div>
@@ -214,7 +214,7 @@ export const CheckpointDossier: React.FC<CheckpointDossierProps> = ({
             </div>
 
             <div className="text-[9px] font-mono text-slate-600 break-all">
-              Full Verification Hash (SHA-256): {hashHex}
+              Verification Code: {hashHex}
             </div>
 
             <div className="no-print flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200">

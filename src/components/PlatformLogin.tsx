@@ -36,7 +36,7 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-semibold mb-4">
               <ShieldCheck className="w-3.5 h-3.5" />
-              Zero-PII Server Platform
+              Private Classroom Platform
             </div>
             <h1 className="text-3xl font-extrabold tracking-tight leading-tight">
               Ledger to Launch Suite
@@ -47,7 +47,7 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
             <div className="mt-6 space-y-3 text-xs text-slate-300">
               <div className="flex items-start gap-2.5">
                 <BookOpen className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                <span>All progress is stored on the server strictly under your numeric account number — never your name or email.</span>
+                <span>Your progress is saved safely under your account number — never your name or email.</span>
               </div>
               <div className="flex items-start gap-2.5">
                 <GraduationCap className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -57,7 +57,7 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
           </div>
 
           <div className="mt-8 pt-4 border-t border-slate-700/70 text-[11px] text-slate-400 space-y-1">
-            <div className="font-semibold text-slate-300">Starter Staff Accounts:</div>
+            <div className="font-semibold text-slate-300">Default Sign-In:</div>
             <div className="font-mono">Admin: 900001 / Admin2026</div>
             <div className="font-mono">Teacher: 800001 / Teach2026</div>
           </div>
@@ -67,13 +67,13 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
         <div className="md:col-span-3 p-7 flex flex-col justify-center">
           <h2 className="text-xl font-bold text-slate-900">Sign In to Your Account</h2>
           <p className="text-sm text-slate-600 mt-1">
-            Students, teachers, and admins all sign in with their <strong>numeric account number</strong> and <strong>password</strong>.
+            Enter your <strong>account number</strong> and <strong>password</strong> to sign in.
           </p>
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             <div>
               <label htmlFor="loginAccountNumber" className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                Account Number (Digits Only)
+                Account Number
               </label>
               <input
                 id="loginAccountNumber"
@@ -90,7 +90,7 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
 
             <div>
               <label htmlFor="loginPassword" className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
-                Password (Letters & Numbers)
+                Password
               </label>
               <div className="relative">
                 <input

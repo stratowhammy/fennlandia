@@ -34,7 +34,7 @@ function makeTaxProblem(studentCode: string, problemIndex: number): GeneratedPro
       { label: 'Bracket Formula', value: 'Tax = base + rate·(x − floor)' },
     ],
     referenceTable: {
-      title: '2026 IRS Single-Filer Federal Tax Brackets (Rev. Proc. 2025-32)',
+      title: '2026 Federal Income Tax Brackets (Single)',
       columns: ['Rate', 'Taxable Income Range (x)', 'Base Tax at Floor'],
       rows: SINGLE_TAX_BRACKETS_2026.map((b) => [
         `${Math.round(b.rate * 100)}%`,
@@ -308,7 +308,7 @@ export const tier2: TierDefinition = {
       cengageRef: 'Cengage 6-1 to 6-5',
       ngpfRef: 'NGPF Unit 1',
       formulaDisplay: 'f(x) = baseTax + rate·(x − min)',
-      variablesLegend: 'x = AGI − $16,100 standard deduction (2026 Single, Rev. Proc. 2025-32)',
+      variablesLegend: 'x = AGI − $16,100 standard deduction (2026 Single)',
       algebraBridge: {
         algebra1Anchor: 'In Algebra 1 you graphed lines using point-slope form: y − y₁ = m(x − x₁).',
         algebra2Leap: 'Progressive tax schedules chain 7 point-slope lines together continuously! Each bracket boundary is a CUSP where the slope (marginal rate) jumps.',

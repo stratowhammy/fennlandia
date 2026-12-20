@@ -120,7 +120,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 type="button"
                 onClick={onExportSave}
-                title="Export checksummed JSON save file"
+                title="Download backup save file"
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold transition cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />

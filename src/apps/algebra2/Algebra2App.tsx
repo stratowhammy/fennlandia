@@ -154,8 +154,8 @@ export const Algebra2App: React.FC<Algebra2AppProps> = ({ onBack, onPointsUpdate
               <ArrowLeft className="w-3.5 h-3.5" /> Hub
             </button>
             <div>
-              <h1 className="font-bold text-sm">Algebra 2 Practice Webapp</h1>
-              <div className="text-[11px] text-slate-400">Scaffolded Skill Builder • 5 Tracks</div>
+              <h1 className="font-bold text-sm">Algebra 2 Practice</h1>
+              <div className="text-[11px] text-slate-400">Step-by-Step Skill Practice • 5 Topics</div>
             </div>
           </div>
 

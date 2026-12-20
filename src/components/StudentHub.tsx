@@ -115,14 +115,14 @@ export const StudentHub: React.FC<StudentHubProps> = ({
 
       <main className="max-w-[1200px] w-full mx-auto p-5 space-y-6">
         <section>
-          <h2 className="text-lg font-extrabold text-slate-900">Your Enabled Apps</h2>
+          <h2 className="text-lg font-extrabold text-slate-900">Your Apps</h2>
           <p className="text-xs text-slate-600 mt-0.5">
-            Every task you complete adds Platform Points you can spend in your teacher’s Classroom Store.
+            Complete activities to earn points you can spend in your teacher’s Classroom Store.
           </p>
 
           {visibleApps.length === 0 ? (
             <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
-              No apps are currently enabled for your account. Ask your teacher to turn on an app in the Class Dashboard.
+              No apps are turned on for your account yet. Ask your teacher to enable an app for your class.
             </div>
           ) : (
             <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">

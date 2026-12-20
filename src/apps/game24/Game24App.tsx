@@ -134,7 +134,7 @@ export const Game24App: React.FC<Game24AppProps> = ({ onBack, onPointsUpdated })
               <ArrowLeft className="w-3.5 h-3.5" /> Hub
             </button>
             <div>
-              <h1 className="font-bold text-sm">24 Game Applet</h1>
+              <h1 className="font-bold text-sm">24 Game</h1>
               <div className="text-[11px] text-slate-400">Use all 4 cards exactly once to equal 24</div>
             </div>
           </div>

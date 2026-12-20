@@ -197,7 +197,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         enabledApps: newClassApps,
       });
       setNewClassName('');
-      flash(`Created "${res.class.name}" with ${res.createdAccounts.length} numeric accounts! Export CSV to save passwords offline.`);
+      flash(`Created "${res.class.name}" with ${res.createdAccounts.length} student accounts. Download the CSV list to save passwords offline.`);
       await loadClasses(res.class.id);
     } catch (err) {
       flash((err as Error).message);
@@ -230,7 +230,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     const enabled = value === 'inherit' ? null : value === 'on';
     await apiSetUserAppOverride(accountNumber, appId, enabled);
     await loadClasses(selectedClassId);
-    flash(`Updated ${appId} override for account #${accountNumber}.`);
+    flash(`Updated app access for account #${accountNumber}.`);
   };
 
   const handleResetPassword = async (accountNumber: string) => {
@@ -302,7 +302,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const handleSavePointRules = async () => {
     const payload = Object.entries(editedPoints).map(([rule_key, points]) => ({ rule_key, points }));
     await apiUpdatePointRules(payload);
-    flash('Saved Platform Point rules across all apps!');
+    flash('Saved point values across all apps.');
     await loadAdmin();
   };
 
@@ -337,7 +337,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Zero-PII Server Backend • Account Numbers Only
+                  Private Classroom Accounts • No Student Names Stored
                 </div>
               </div>
             </div>
@@ -374,10 +374,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           <nav className="flex items-center gap-1 overflow-x-auto pt-1 border-t border-slate-800">
             {[
               { id: 'classes' as const, label: 'Classes & Accounts', icon: Users },
-              { id: 'analytics' as const, label: 'Student Analytics', icon: BarChart3 },
+              { id: 'analytics' as const, label: 'Student Progress', icon: BarChart3 },
               { id: 'store' as const, label: 'Classroom Store', icon: ShoppingBag },
-              { id: 'answerKeys' as const, label: 'Worked Answer Keys', icon: FileSearch },
-              ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin Controls', icon: Settings }] : []),
+              { id: 'answerKeys' as const, label: 'Answer Keys', icon: FileSearch },
+              ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin Settings', icon: Settings }] : []),
             ].map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
@@ -409,7 +409,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-indigo-600" />
-                Create a Class & Batch-Generate Student Accounts
+                Create a Class & Student Accounts
               </h2>
               <form onSubmit={handleCreateClass} className="grid grid-cols-1 md:grid-cols-6 gap-2.5 items-end bg-slate-50 border border-slate-200 rounded-lg p-3">
                 <div className="md:col-span-2">
@@ -435,7 +435,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase font-bold text-slate-600 mb-1">Numeric Prefix (Opt.)</label>
+                  <label className="block text-[10px] uppercase font-bold text-slate-600 mb-1">Starting Digits (Optional)</label>
                   <input
                     type="text"
                     placeholder="e.g., 2603"
@@ -452,7 +452,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       onChange={(e) => setNewClassSequential(e.target.checked)}
                       className="rounded border-slate-300 text-indigo-600"
                     />
-                    Sequential IDs
+                    Number in order
                   </label>
                 </div>
                 <button
@@ -528,7 +528,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                     >
-                      <Download className="w-3.5 h-3.5" /> Export Offline CSV Key
+                      <Download className="w-3.5 h-3.5" /> Download Account List (CSV)
                     </button>
                   </div>
                 )}
@@ -537,7 +537,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               {/* Batch App Toggles for Entire Class */}
               {selectedClass && (
                 <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-3 flex flex-wrap items-center gap-3">
-                  <span className="text-xs font-bold text-indigo-900">Class-Wide App Visibility:</span>
+                  <span className="text-xs font-bold text-indigo-900">Apps Enabled for This Class:</span>
                   {apps.map((a) => {
                     const enabled = selectedClass.enabledApps.includes(a.id);
                     return (
@@ -614,10 +614,10 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                   }`}
                                 >
                                   <option value="inherit">
-                                    Inherit ({st.classApps.includes(a.id) ? 'ON' : 'OFF'})
+                                    Class Default ({st.classApps.includes(a.id) ? 'ON' : 'OFF'})
                                   </option>
-                                  <option value="on">Force ON</option>
-                                  <option value="off">Force OFF</option>
+                                  <option value="on">Always On</option>
+                                  <option value="off">Always Off</option>
                                 </select>
                               </td>
                             );
@@ -629,7 +629,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                                 onClick={() => handleOpenAnalytics(st.accountNumber)}
                                 className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-semibold cursor-pointer"
                               >
-                                Analytics
+                                Progress
                               </button>
                               <button
                                 type="button"
@@ -654,7 +654,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 )}
               </div>
               <p className="text-[11px] text-slate-500">
-                CSV includes a blank <code className="bg-slate-100 px-1 rounded">offline_student_name</code> column so you can map account numbers to students securely offline.
+                The downloaded spreadsheet includes a blank column so you can match account numbers to student names safely on your own computer.
               </p>
             </section>
           </>
@@ -688,7 +688,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
             {!analyticsData ? (
               <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
-                Select a student account from the Classes & Accounts tab (click “Analytics”) to view full multi-app stats.
+                Select a student account from the Classes & Accounts tab (click “Progress”) to view their work across all apps.
               </div>
             ) : (
               <>
@@ -745,7 +745,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 {/* App 2 & 3 Side-by-side */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2">
-                    <h3 className="text-sm font-bold text-slate-900">2. Algebra 2 Practice Webapp</h3>
+                    <h3 className="text-sm font-bold text-slate-900">2. Algebra 2 Practice</h3>
                     {!a2State ? (
                       <p className="text-xs text-slate-500">No activity recorded yet.</p>
                     ) : (
@@ -781,7 +781,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   </div>
 
                   <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2">
-                    <h3 className="text-sm font-bold text-slate-900">3. 24 Game Applet</h3>
+                    <h3 className="text-sm font-bold text-slate-900">3. 24 Game</h3>
                     {!g24State ? (
                       <p className="text-xs text-slate-500">No activity recorded yet.</p>
                     ) : (
@@ -946,7 +946,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         {/* TAB 4: WORKED ANSWER KEYS */}
         {activeTab === 'answerKeys' && (
           <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
-            <h2 className="text-sm font-bold text-slate-900">Financial Algebra Worked Answer Key Inspector</h2>
+            <h2 className="text-sm font-bold text-slate-900">Financial Algebra Answer Keys</h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
               <input
                 type="text"
@@ -1028,7 +1028,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                     onClick={() => downloadAuthenticatedCsv('/api/admin/teachers.csv', 'teachers-key.csv')}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" /> Export Teachers CSV
+                    <Download className="w-3.5 h-3.5" /> Download Teacher List (CSV)
                   </button>
                 </div>
               </div>
@@ -1062,15 +1062,15 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900">Platform Point Rules (Across All 3 Apps)</h2>
-                  <p className="text-xs text-slate-600">Assign how many Platform Points students earn for each task or goal.</p>
+                  <h2 className="text-sm font-bold text-slate-900">Points Earned for Completing Activities</h2>
+                  <p className="text-xs text-slate-600">Set how many points students earn for each activity across all 3 apps.</p>
                 </div>
                 <button
                   type="button"
                   onClick={handleSavePointRules}
                   className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
                 >
-                  Save Point Rules
+                  Save Points
                 </button>
               </div>
               <div className="overflow-x-auto">
@@ -1086,7 +1086,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   <tbody>
                     {pointRules.map((r) => (
                       <tr key={r.rule_key}>
-                        <td className="p-2 border border-slate-200 font-mono text-[10px]">{r.app_id}</td>
+                        <td className="p-2 border border-slate-200 font-medium text-slate-700">
+                          {apps.find((a) => a.id === r.app_id)?.shortName ?? r.app_id}
+                        </td>
                         <td className="p-2 border border-slate-200 font-semibold">{r.label}</td>
                         <td className="p-2 border border-slate-200 text-slate-600">{r.description}</td>
                         <td className="p-2 border border-slate-200 text-right">

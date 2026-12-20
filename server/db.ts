@@ -32,16 +32,16 @@ export const APP_CATALOG: ReadonlyArray<{
   },
   {
     id: 'algebra2-practice',
-    name: 'Algebra 2 Practice Webapp',
+    name: 'Algebra 2 Practice',
     shortName: 'Algebra 2 Practice',
-    description: 'Scaffolded practice in quadratics, exponentials, logarithms, piecewise/rational functions, and linear systems.',
-    badge: '5 Skill Tracks',
+    description: 'Step-by-step practice in quadratics, exponentials, logarithms, piecewise and rational functions, and systems of equations.',
+    badge: '5 Topics',
   },
   {
     id: 'game-24',
-    name: '24 Game Applet',
+    name: '24 Game',
     shortName: '24 Game',
-    description: 'Fast-paced mental math fluency game: combine all 4 dealt cards exactly once using +, −, ×, ÷ to make 24.',
+    description: 'Fast-paced math game: use all 4 cards once with +, −, ×, and ÷ to make 24.',
     badge: 'Easy • Med • Hard',
   },
 ];
