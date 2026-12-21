@@ -1,0 +1,330 @@
+{
+  "u1-ch01": {
+    "primary": "/assets/calculus1/thumbs/ch-01.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-01.svg"
+  },
+  "u1-ch02": {
+    "primary": "/assets/calculus1/thumbs/ch-02.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-02.svg"
+  },
+  "u1-ch03": {
+    "primary": "/assets/calculus1/thumbs/ch-03.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-03.svg"
+  },
+  "u1-ch04": {
+    "primary": "/assets/calculus1/thumbs/ch-04.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-04.svg"
+  },
+  "u1-ch05": {
+    "primary": "/assets/calculus1/thumbs/ch-05.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-05.svg"
+  },
+  "u1-ch06": {
+    "primary": "/assets/calculus1/thumbs/ch-06.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-06.svg"
+  },
+  "u1-ch07": {
+    "primary": "/assets/calculus1/thumbs/ch-07.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-07.svg"
+  },
+  "u1-ch08": {
+    "primary": "/assets/calculus1/thumbs/ch-08.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-08.svg"
+  },
+  "u1-ch09": {
+    "primary": "/assets/calculus1/thumbs/ch-09.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-09.svg"
+  },
+  "u1-ch10": {
+    "primary": "/assets/calculus1/thumbs/ch-10.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-10.svg"
+  },
+  "u1-ch11": {
+    "primary": "/assets/calculus1/thumbs/ch-11.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-11.svg"
+  },
+  "u1-ch12": {
+    "primary": "/assets/calculus1/thumbs/ch-12.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-12.svg"
+  },
+  "u1-ch13": {
+    "primary": "/assets/calculus1/thumbs/ch-13.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-13.svg"
+  },
+  "u1-ch14": {
+    "primary": "/assets/calculus1/thumbs/ch-14.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-14.svg"
+  },
+  "u1-ch15": {
+    "primary": "/assets/calculus1/thumbs/ch-15.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-15.svg"
+  },
+  "u1-ch16": {
+    "primary": "/assets/calculus1/thumbs/ch-16.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-16.svg"
+  },
+  "u2-ch17": {
+    "primary": "/assets/calculus1/thumbs/ch-17.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-17.svg"
+  },
+  "u2-ch18": {
+    "primary": "/assets/calculus1/thumbs/ch-18.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-18.svg"
+  },
+  "u2-ch19": {
+    "primary": "/assets/calculus1/thumbs/ch-19.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-19.svg"
+  },
+  "u2-ch20": {
+    "primary": "/assets/calculus1/thumbs/ch-20.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-20.svg"
+  },
+  "u2-ch21": {
+    "primary": "/assets/calculus1/thumbs/ch-21.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-21.svg"
+  },
+  "u2-ch22": {
+    "primary": "/assets/calculus1/thumbs/ch-22.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-22.svg"
+  },
+  "u2-ch23": {
+    "primary": "/assets/calculus1/thumbs/ch-23.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-23.svg"
+  },
+  "u2-ch24": {
+    "primary": "/assets/calculus1/thumbs/ch-24.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-24.svg"
+  },
+  "u2-ch25": {
+    "primary": "/assets/calculus1/thumbs/ch-25.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-25.svg"
+  },
+  "u2-ch26": {
+    "primary": "/assets/calculus1/thumbs/ch-26.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-26.svg"
+  },
+  "u2-ch27": {
+    "primary": "/assets/calculus1/thumbs/ch-27.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-27.svg"
+  },
+  "u2-ch28": {
+    "primary": "/assets/calculus1/thumbs/ch-28.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-28.svg"
+  },
+  "u2-ch29": {
+    "primary": "/assets/calculus1/thumbs/ch-29.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-29.svg"
+  },
+  "u2-ch30": {
+    "primary": "/assets/calculus1/thumbs/ch-30.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-30.svg"
+  },
+  "u2-ch31": {
+    "primary": "/assets/calculus1/thumbs/ch-31.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-31.svg"
+  },
+  "u2-ch32": {
+    "primary": "/assets/calculus1/thumbs/ch-32.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-32.svg"
+  },
+  "u3-ch33": {
+    "primary": "/assets/calculus1/thumbs/ch-33.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-33.svg"
+  },
+  "u3-ch34": {
+    "primary": "/assets/calculus1/thumbs/ch-34.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-34.svg"
+  },
+  "u3-ch35": {
+    "primary": "/assets/calculus1/thumbs/ch-35.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-35.svg"
+  },
+  "u3-ch36": {
+    "primary": "/assets/calculus1/thumbs/ch-36.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-36.svg"
+  },
+  "u3-ch37": {
+    "primary": "/assets/calculus1/thumbs/ch-37.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-37.svg"
+  },
+  "u3-ch38": {
+    "primary": "/assets/calculus1/thumbs/ch-38.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-38.svg"
+  },
+  "u3-ch39": {
+    "primary": "/assets/calculus1/thumbs/ch-39.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-39.svg"
+  },
+  "u3-ch40": {
+    "primary": "/assets/calculus1/thumbs/ch-40.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-40.svg"
+  },
+  "u3-ch41": {
+    "primary": "/assets/calculus1/thumbs/ch-41.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-41.svg"
+  },
+  "u3-ch42": {
+    "primary": "/assets/calculus1/thumbs/ch-42.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-42.svg"
+  },
+  "u3-ch43": {
+    "primary": "/assets/calculus1/thumbs/ch-43.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-43.svg"
+  },
+  "u3-ch44": {
+    "primary": "/assets/calculus1/thumbs/ch-44.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-44.svg"
+  },
+  "u3-ch45": {
+    "primary": "/assets/calculus1/thumbs/ch-45.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-45.svg"
+  },
+  "u3-ch46": {
+    "primary": "/assets/calculus1/thumbs/ch-46.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-46.svg"
+  },
+  "u3-ch47": {
+    "primary": "/assets/calculus1/thumbs/ch-47.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-47.svg"
+  },
+  "u3-ch48": {
+    "primary": "/assets/calculus1/thumbs/ch-48.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-48.svg"
+  },
+  "u3-ch49": {
+    "primary": "/assets/calculus1/thumbs/ch-49.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-49.svg"
+  },
+  "u4-ch50": {
+    "primary": "/assets/calculus1/thumbs/ch-50.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-50.svg"
+  },
+  "u4-ch51": {
+    "primary": "/assets/calculus1/thumbs/ch-51.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-51.svg"
+  },
+  "u4-ch52": {
+    "primary": "/assets/calculus1/thumbs/ch-52.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-52.svg"
+  },
+  "u4-ch53": {
+    "primary": "/assets/calculus1/thumbs/ch-53.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-53.svg"
+  },
+  "u4-ch54": {
+    "primary": "/assets/calculus1/thumbs/ch-54.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-54.svg"
+  },
+  "u4-ch55": {
+    "primary": "/assets/calculus1/thumbs/ch-55.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-55.svg"
+  },
+  "u4-ch56": {
+    "primary": "/assets/calculus1/thumbs/ch-56.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-56.svg"
+  },
+  "u4-ch57": {
+    "primary": "/assets/calculus1/thumbs/ch-57.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-57.svg"
+  },
+  "u4-ch58": {
+    "primary": "/assets/calculus1/thumbs/ch-58.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-58.svg"
+  },
+  "u4-ch59": {
+    "primary": "/assets/calculus1/thumbs/ch-59.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-59.svg"
+  },
+  "u4-ch60": {
+    "primary": "/assets/calculus1/thumbs/ch-60.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-60.svg"
+  },
+  "u4-ch61": {
+    "primary": "/assets/calculus1/thumbs/ch-61.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-61.svg"
+  },
+  "u4-ch62": {
+    "primary": "/assets/calculus1/thumbs/ch-62.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-62.svg"
+  },
+  "u4-ch63": {
+    "primary": "/assets/calculus1/thumbs/ch-63.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-63.svg"
+  },
+  "u4-ch64": {
+    "primary": "/assets/calculus1/thumbs/ch-64.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-64.svg"
+  },
+  "u4-ch65": {
+    "primary": "/assets/calculus1/thumbs/ch-65.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-65.svg"
+  },
+  "u4-ch66": {
+    "primary": "/assets/calculus1/thumbs/ch-66.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-66.svg"
+  },
+  "u4-ch67": {
+    "primary": "/assets/calculus1/thumbs/ch-67.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-67.svg"
+  },
+  "u5-ch68": {
+    "primary": "/assets/calculus1/thumbs/ch-68.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-68.svg"
+  },
+  "u5-ch69": {
+    "primary": "/assets/calculus1/thumbs/ch-69.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-69.svg"
+  },
+  "u5-ch70": {
+    "primary": "/assets/calculus1/thumbs/ch-70.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-70.svg"
+  },
+  "u5-ch71": {
+    "primary": "/assets/calculus1/thumbs/ch-71.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-71.svg"
+  },
+  "u5-ch72": {
+    "primary": "/assets/calculus1/thumbs/ch-72.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-72.svg"
+  },
+  "u5-ch73": {
+    "primary": "/assets/calculus1/thumbs/ch-73.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-73.svg"
+  },
+  "u5-ch74": {
+    "primary": "/assets/calculus1/thumbs/ch-74.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-74.svg"
+  },
+  "u5-ch75": {
+    "primary": "/assets/calculus1/thumbs/ch-75.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-75.svg"
+  },
+  "u5-ch76": {
+    "primary": "/assets/calculus1/thumbs/ch-76.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-76.svg"
+  },
+  "u5-ch77": {
+    "primary": "/assets/calculus1/thumbs/ch-77.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-77.svg"
+  },
+  "u5-ch78": {
+    "primary": "/assets/calculus1/thumbs/ch-78.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-78.svg"
+  },
+  "u5-ch79": {
+    "primary": "/assets/calculus1/thumbs/ch-79.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-79.svg"
+  },
+  "u5-ch80": {
+    "primary": "/assets/calculus1/thumbs/ch-80.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-80.svg"
+  },
+  "u5-ch81": {
+    "primary": "/assets/calculus1/thumbs/ch-81.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-81.svg"
+  },
+  "u5-ch82": {
+    "primary": "/assets/calculus1/thumbs/ch-82.jpg",
+    "fallbackSvg": "/assets/calculus1/thumbs/ch-82.svg"
+  }
+}

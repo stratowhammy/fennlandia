@@ -128,7 +128,7 @@ export function getWallets(db: DatabaseSync, accountNumber: string): Record<Curr
     .prepare('SELECT currency_code, balance FROM user_wallets WHERE account_number = ?')
     .all(accountNumber) as Array<{ currency_code: CurrencyCode; balance: number }>;
 
-  const wallets: Record<CurrencyCode, number> = { phi: 0, alpha: 0, delta: 0, zeta: 0, omega: 0 };
+  const wallets: Record<CurrencyCode, number> = { phi: 0, alpha: 0, delta: 0, zeta: 0, omega: 0, sigma: 0 };
   for (const r of rows) {
     if (isValidCurrencyCode(r.currency_code)) {
       wallets[r.currency_code] = round2(r.balance);
@@ -215,7 +215,7 @@ export function getEcMarketPrices(db: DatabaseSync) {
 
   for (const row of rows) {
     const fv = Math.round(row.base_formative_units * row.market_multiplier * 10000) / 10000;
-    const prices: Record<CurrencyCode, number> = { phi: 0, alpha: 0, delta: 0, zeta: 0, omega: 0 };
+    const prices: Record<CurrencyCode, number> = { phi: 0, alpha: 0, delta: 0, zeta: 0, omega: 0, sigma: 0 };
     for (const c of ALL_CURRENCY_CODES) {
       prices[c] = round2(fv * getRateFor(rates, c));
     }

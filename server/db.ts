@@ -8,8 +8,14 @@ const requireNode = createRequire(import.meta.url);
 const { DatabaseSync: DatabaseSyncCtor } = requireNode('node:sqlite') as typeof import('node:sqlite');
 
 export type UserRole = 'admin' | 'teacher' | 'student';
-export type AppId = 'financial-algebra' | 'algebra2-practice' | 'game-24' | 'set-game' | 'crossroads-simulator';
-export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta' | 'omega';
+export type AppId =
+  | 'financial-algebra'
+  | 'algebra2-practice'
+  | 'game-24'
+  | 'set-game'
+  | 'crossroads-simulator'
+  | 'calculus1-course';
+export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta' | 'omega' | 'sigma';
 
 export const ALL_APP_IDS: readonly AppId[] = [
   'financial-algebra',
@@ -17,9 +23,17 @@ export const ALL_APP_IDS: readonly AppId[] = [
   'game-24',
   'set-game',
   'crossroads-simulator',
+  'calculus1-course',
 ] as const;
 
-export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = ['phi', 'alpha', 'delta', 'zeta', 'omega'] as const;
+export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = [
+  'phi',
+  'alpha',
+  'delta',
+  'zeta',
+  'omega',
+  'sigma',
+] as const;
 
 export interface AppCurrencyMeta {
   code: CurrencyCode;
@@ -35,6 +49,7 @@ export const APP_CURRENCIES: readonly AppCurrencyMeta[] = [
   { code: 'delta', appId: 'game-24', name: 'Delta', symbol: 'δ', initialRatePerFormative: 30 },
   { code: 'zeta', appId: 'set-game', name: 'Zeta', symbol: 'ζ', initialRatePerFormative: 60 },
   { code: 'omega', appId: 'crossroads-simulator', name: 'Omega', symbol: 'ω', initialRatePerFormative: 50 },
+  { code: 'sigma', appId: 'calculus1-course', name: 'Sigma', symbol: 'σ', initialRatePerFormative: 50 },
 ] as const;
 
 export const CURRENCY_BY_APP: Record<AppId, AppCurrencyMeta> = {
@@ -43,6 +58,7 @@ export const CURRENCY_BY_APP: Record<AppId, AppCurrencyMeta> = {
   'game-24': APP_CURRENCIES[2],
   'set-game': APP_CURRENCIES[3],
   'crossroads-simulator': APP_CURRENCIES[4],
+  'calculus1-course': APP_CURRENCIES[5],
 };
 
 export const CURRENCY_BY_CODE: Record<CurrencyCode, AppCurrencyMeta> = {
@@ -51,6 +67,7 @@ export const CURRENCY_BY_CODE: Record<CurrencyCode, AppCurrencyMeta> = {
   delta: APP_CURRENCIES[2],
   zeta: APP_CURRENCIES[3],
   omega: APP_CURRENCIES[4],
+  sigma: APP_CURRENCIES[5],
 };
 
 export const APP_CATALOG: ReadonlyArray<{
@@ -113,6 +130,16 @@ export const APP_CATALOG: ReadonlyArray<{
     currencyName: 'Omega',
     currencySymbol: 'ω',
   },
+  {
+    id: 'calculus1-course',
+    name: 'Calculus 1 Video Course',
+    shortName: 'Calculus 1',
+    description: 'Follow the full Calculus 1 video chapter by chapter with clear concept guides, worked examples, and interactive practice problems.',
+    badge: '82 Chapters',
+    currencyCode: 'sigma',
+    currencyName: 'Sigma',
+    currencySymbol: 'σ',
+  },
 ];
 
 export interface DefaultPointRule {
@@ -144,6 +171,11 @@ export const DEFAULT_POINT_RULES: readonly DefaultPointRule[] = [
   { rule_key: 'crossroads_match_and_calm', app_id: 'crossroads-simulator', label: 'Match Captured & Stayed Invested', description: 'Picked low-fee index funds and held steady during the crash', points: 25 },
   { rule_key: 'crossroads_scam_shield', app_id: 'crossroads-simulator', label: 'Scam Shield Earned', description: 'Correctly sorted all four messages and froze credit in Chapter 12', points: 20 },
   { rule_key: 'crossroads_semester_capstone', app_id: 'crossroads-simulator', label: 'Semester Capstone Completed', description: 'Completed all 12 Crossroads chapters and resilience audit', points: 50 },
+  { rule_key: 'calc1_chapter_watched', app_id: 'calculus1-course', label: 'Finish a Calculus 1 Video Chapter', description: 'Watch a course video chapter to completion.', points: 5 },
+  { rule_key: 'calc1_problem_correct', app_id: 'calculus1-course', label: 'Solve a Calculus 1 Practice Problem', description: 'Answer a Calculus 1 practice problem correctly on your own.', points: 5 },
+  { rule_key: 'calc1_chapter_mastered', app_id: 'calculus1-course', label: 'Master a Calculus 1 Chapter', description: 'Reach the mastery goal in any Calculus 1 chapter practice lab.', points: 20 },
+  { rule_key: 'calc1_streak_5', app_id: 'calculus1-course', label: 'Calculus 1 Five-in-a-Row Streak', description: 'Solve 5 practice problems in a row without a mistake.', points: 15 },
+  { rule_key: 'calc1_unit_completed', app_id: 'calculus1-course', label: 'Complete a Calculus 1 Unit', description: 'Master every chapter inside a full Calculus 1 unit.', points: 75 },
 ];
 
 const PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -295,13 +327,13 @@ function initSchema(db: DatabaseSync) {
     -- Multi-Currency Wallets & Exchange Rates
     CREATE TABLE IF NOT EXISTS user_wallets (
       account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
-      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
+      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
       balance REAL NOT NULL DEFAULT 0,
       PRIMARY KEY (account_number, currency_code)
     );
 
     CREATE TABLE IF NOT EXISTS currency_rates (
-      currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
+      currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
       app_id TEXT NOT NULL,
       name TEXT NOT NULL,
       symbol TEXT NOT NULL,
@@ -360,7 +392,7 @@ function initSchema(db: DatabaseSync) {
       id TEXT PRIMARY KEY,
       auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
       account_number TEXT NOT NULL,
-      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
+      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
       amount REAL NOT NULL,
       formative_equivalent REAL NOT NULL,
       is_automated INTEGER NOT NULL DEFAULT 0,
@@ -435,12 +467,12 @@ function migrateSchema(db: DatabaseSync) {
     return row?.sql ?? '';
   };
 
-  if (!getTableSql('user_wallets').includes("'omega'")) {
+  if (!getTableSql('user_wallets').includes("'sigma'")) {
     db.exec('PRAGMA foreign_keys = OFF;');
     db.exec(`
       CREATE TABLE user_wallets_new (
         account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
-        currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
+        currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
         balance REAL NOT NULL DEFAULT 0,
         PRIMARY KEY (account_number, currency_code)
       );
@@ -452,11 +484,11 @@ function migrateSchema(db: DatabaseSync) {
     db.exec('PRAGMA foreign_keys = ON;');
   }
 
-  if (!getTableSql('currency_rates').includes("'omega'")) {
+  if (!getTableSql('currency_rates').includes("'sigma'")) {
     db.exec('PRAGMA foreign_keys = OFF;');
     db.exec(`
       CREATE TABLE currency_rates_new (
-        currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
+        currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
         app_id TEXT NOT NULL,
         name TEXT NOT NULL,
         symbol TEXT NOT NULL,
@@ -471,16 +503,16 @@ function migrateSchema(db: DatabaseSync) {
     db.exec('PRAGMA foreign_keys = ON;');
   }
 
-  // Ensure existing ec_bids tables without FK conflict allow AUTO-BOT and include 'omega'
+  // Ensure existing ec_bids tables without FK conflict allow AUTO-BOT and include 'sigma'
   const fkInfo = db.prepare('PRAGMA foreign_key_list(ec_bids)').all() as Array<{ table: string }>;
-  if (fkInfo.some((f) => f.table === 'users') || !getTableSql('ec_bids').includes("'omega'")) {
+  if (fkInfo.some((f) => f.table === 'users') || !getTableSql('ec_bids').includes("'sigma'")) {
     db.exec('PRAGMA foreign_keys = OFF;');
     db.exec(`
       CREATE TABLE ec_bids_new (
         id TEXT PRIMARY KEY,
         auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
         account_number TEXT NOT NULL,
-        currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega')),
+        currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
         amount REAL NOT NULL,
         formative_equivalent REAL NOT NULL,
         is_automated INTEGER NOT NULL DEFAULT 0,

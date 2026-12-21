@@ -42,6 +42,7 @@ const APP_ICONS: Record<AppId, React.ComponentType<{ className?: string }>> = {
   'game-24': Gamepad2,
   'set-game': Shapes,
   'crossroads-simulator': Compass,
+  'calculus1-course': TrendingUp,
 };
 
 const APP_COLORS: Record<AppId, string> = {
@@ -50,6 +51,7 @@ const APP_COLORS: Record<AppId, string> = {
   'game-24': 'from-amber-500 to-orange-600',
   'set-game': 'from-purple-600 to-fuchsia-700',
   'crossroads-simulator': 'from-emerald-600 to-teal-700',
+  'calculus1-course': 'from-blue-600 to-cyan-600',
 };
 
 export const StudentHub: React.FC<StudentHubProps> = ({

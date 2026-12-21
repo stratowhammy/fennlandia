@@ -550,6 +550,19 @@ export function createApp(db: DatabaseSync) {
                 recentDecisions: log.slice(-10).reverse(),
                 updatedAt: p.updated_at,
               };
+            } else if (p.app_id === 'calculus1-course') {
+              const attempts = Number(parsed.totalAttempts ?? 0);
+              const solved = Number(parsed.totalSolved ?? 0);
+              progressSummary[p.app_id] = {
+                chaptersWatchedCount: Number(parsed.chaptersWatchedCount ?? 0),
+                chaptersMasteredCount: Number(parsed.chaptersMasteredCount ?? 0),
+                totalSolved: solved,
+                totalAttempts: attempts,
+                accuracyPct: attempts > 0 ? Math.round((solved / attempts) * 100) : 0,
+                bestStreak: Number(parsed.bestStreak ?? 0),
+                timeSpentSeconds: Number(parsed.timeSpentSeconds ?? 0),
+                updatedAt: p.updated_at,
+              };
             }
           } catch {
             // Skip malformed JSON

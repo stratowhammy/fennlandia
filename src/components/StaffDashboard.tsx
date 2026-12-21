@@ -65,6 +65,13 @@ import {
   fmtUsd,
   normalizeCrossroadsState,
 } from '../apps/crossroads-simulator/engine';
+import {
+  CALCULUS1_UNITS,
+  getChaptersByUnit,
+} from '../apps/calculus1-course/chapters';
+import {
+  normalizeCalculus1State,
+} from '../apps/calculus1-course/engine';
 import type { Game24State } from '../apps/game24/deck';
 import { ALL_MODULES } from '../curriculum';
 import { formatCurrency } from '../math/decimalConfig';
@@ -104,6 +111,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     'game-24',
     'set-game',
     'crossroads-simulator',
+    'calculus1-course',
   ]);
   const [addCount, setAddCount] = useState(1);
 
@@ -349,6 +357,11 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
     const raw = analyticsData?.apps['crossroads-simulator']?.state;
     if (!raw || !analyticsData) return null;
     return normalizeCrossroadsState(raw, analyticsData.user.accountNumber);
+  }, [analyticsData]);
+  const calc1State = useMemo(() => {
+    const raw = analyticsData?.apps['calculus1-course']?.state;
+    if (!raw) return null;
+    return normalizeCalculus1State(raw);
   }, [analyticsData]);
 
   return (
@@ -955,6 +968,140 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                           </div>
                         </details>
                       )}
+                    </>
+                  )}
+                </div>
+
+                {/* 5. Calculus 1 Video Course */}
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">5. Calculus 1 Video Course</h3>
+                    {calc1State && (
+                      <span className="text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded tabular-nums">
+                        5 Units • 82 Chapters
+                      </span>
+                    )}
+                  </div>
+                  {!calc1State ? (
+                    <p className="text-xs text-slate-500">Not started yet.</p>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+                        <div className="bg-blue-50 border border-blue-200 rounded-lg p-2.5">
+                          <div className="text-blue-800 text-[10px] font-bold uppercase">Watched</div>
+                          <div className="text-base font-black text-blue-950 font-mono tabular-nums mt-0.5">
+                            {calc1State.chaptersWatchedCount} / 82
+                          </div>
+                        </div>
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+                          <div className="text-emerald-800 text-[10px] font-bold uppercase">Mastered</div>
+                          <div className="text-base font-black text-emerald-950 font-mono tabular-nums mt-0.5">
+                            {calc1State.chaptersMasteredCount} / 82
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <div className="text-slate-500 text-[10px] font-bold uppercase">Solved</div>
+                          <div className="text-base font-black text-slate-900 font-mono tabular-nums mt-0.5">
+                            {calc1State.totalSolved}
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <div className="text-slate-500 text-[10px] font-bold uppercase">Accuracy</div>
+                          <div className="text-base font-black text-slate-900 font-mono tabular-nums mt-0.5">
+                            {calc1State.totalAttempts > 0
+                              ? `${Math.round((calc1State.totalSolved / calc1State.totalAttempts) * 100)}%`
+                              : '—'}
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <div className="text-slate-500 text-[10px] font-bold uppercase">Best Streak</div>
+                          <div className="text-base font-black text-slate-900 font-mono tabular-nums mt-0.5">
+                            {calc1State.bestStreak}
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <div className="text-slate-500 text-[10px] font-bold uppercase">Study Time</div>
+                          <div className="text-base font-black text-slate-900 font-mono tabular-nums mt-0.5">
+                            {Math.round(calc1State.timeSpentSeconds / 60)}m
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 text-left">
+                              <th className="p-1.5 border border-slate-200">Unit</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Watched</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Mastered</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Attempts</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Accuracy</th>
+                              <th className="p-1.5 border border-slate-200">Most Common Mistake</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {CALCULUS1_UNITS.map((u) => {
+                              const chs = getChaptersByUnit(u.id);
+                              const watched = chs.filter((c) => calc1State.videoProgress[c.id]?.watched).length;
+                              const mastered = chs.filter((c) => calc1State.skills[c.id]?.mastered).length;
+                              let attempts = 0;
+                              let correct = 0;
+                              const errCounts: Record<string, number> = {};
+                              for (const c of chs) {
+                                const sk = calc1State.skills[c.id];
+                                if (!sk) continue;
+                                attempts += sk.attempts;
+                                correct += sk.correct;
+                                for (const e of sk.errorHistory ?? []) {
+                                  errCounts[e.category] = (errCounts[e.category] ?? 0) + 1;
+                                }
+                              }
+                              const topErr = Object.entries(errCounts).sort((a, b) => b[1] - a[1])[0];
+                              return (
+                                <tr key={u.id}>
+                                  <td className="p-1.5 border border-slate-200 font-medium text-slate-800">{u.title}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right font-mono tabular-nums">{watched} / {u.chapterCount}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right font-mono tabular-nums">{mastered} / {u.chapterCount}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right font-mono tabular-nums">{attempts}</td>
+                                  <td className="p-1.5 border border-slate-200 text-right font-mono tabular-nums">
+                                    {attempts > 0 ? `${Math.round((correct / attempts) * 100)}%` : '—'}
+                                  </td>
+                                  <td className="p-1.5 border border-slate-200 text-slate-600 capitalize">
+                                    {topErr ? `${topErr[0].replace(/_/g, ' ')} (${topErr[1]})` : 'None'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <details className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs">
+                        <summary className="font-bold text-slate-800 cursor-pointer">
+                          Chapter Activity & Recent Mistakes Drawer
+                        </summary>
+                        <div className="mt-2 space-y-1.5 max-h-56 overflow-y-auto">
+                          {Object.entries(calc1State.skills).length === 0 ? (
+                            <p className="text-slate-500">No practice attempts recorded yet.</p>
+                          ) : (
+                            Object.entries(calc1State.skills).map(([chId, sk]) => (
+                              <div key={chId} className="bg-white border border-slate-200 rounded p-2 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-mono font-bold text-slate-900">{chId}</span>
+                                  <span className="text-[11px] font-mono tabular-nums text-slate-700">
+                                    {sk.correct}/{sk.attempts} correct • {sk.mastered ? 'Mastered' : 'In Progress'}
+                                  </span>
+                                </div>
+                                {(sk.errorHistory ?? []).length > 0 && (
+                                  <div className="text-[10px] text-rose-800 bg-rose-50 rounded px-2 py-1">
+                                    Recent mistake: {(sk.errorHistory ?? []).slice(-1)[0].category.replace(/_/g, ' ')} (entered “{(sk.errorHistory ?? []).slice(-1)[0].enteredValue}”)
+                                  </div>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </details>
                     </>
                   )}
                 </div>

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360">
+  <defs>
+    <linearGradient id="bg-u3-ch47" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="65%" stop-color="#c2410c" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <radialGradient id="glow-u3-ch47" cx="78%" cy="48%" r="45%">
+      <stop offset="0%" stop-color="#fdba74" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#1e1b4b" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="360" fill="url(#bg-u3-ch47)"/>
+  <rect width="1280" height="360" fill="url(#glow-u3-ch47)"/>
+  <line x1="80" y1="0" x2="80" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="160" y1="0" x2="160" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="240" y1="0" x2="240" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="320" y1="0" x2="320" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="400" y1="0" x2="400" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="480" y1="0" x2="480" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="560" y1="0" x2="560" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="640" y1="0" x2="640" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="720" y1="0" x2="720" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="800" y1="0" x2="800" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="880" y1="0" x2="880" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="960" y1="0" x2="960" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="1040" y1="0" x2="1040" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="1120" y1="0" x2="1120" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="1200" y1="0" x2="1200" y2="360" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="0" y1="60" x2="1280" y2="60" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="0" y1="120" x2="1280" y2="120" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="0" y1="180" x2="1280" y2="180" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="0" y1="240" x2="1280" y2="240" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  <line x1="0" y1="300" x2="1280" y2="300" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
+  
+      <path d="M 560 290 C 700 40, 860 40, 940 180 C 1020 320, 1140 300, 1250 75" fill="none" stroke="#fb923c" stroke-width="5" opacity="0.88"/>
+      <line x1="685" y1="95" x2="825" y2="95" stroke="#ffffff" stroke-width="2.5" opacity="0.7"/>
+      <circle cx="755" cy="95" r="7" fill="#ffffff"/>
+      <circle cx="940" cy="180" r="7" fill="#fdba74"/>
+      <circle cx="1090" cy="260" r="7" fill="#fb923c"/>
+  <g opacity="0.92">
+    <rect x="44" y="42" rx="10" ry="10" width="136" height="36" fill="#1e1b4b" fill-opacity="0.65" stroke="#fb923c" stroke-opacity="0.7" stroke-width="1.5"/>
+    <text x="112" y="66" fill="#fdba74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700" text-anchor="middle">CH 47 • 2:11:13</text>
+    <text x="44" y="138" fill="#ffffff" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="38" font-weight="800" opacity="0.18">Linear approximation</text>
+  </g>
+</svg>

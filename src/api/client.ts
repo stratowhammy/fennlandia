@@ -1,6 +1,12 @@
 export type UserRole = 'admin' | 'teacher' | 'student';
-export type AppId = 'financial-algebra' | 'algebra2-practice' | 'game-24' | 'set-game' | 'crossroads-simulator';
-export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta' | 'omega';
+export type AppId =
+  | 'financial-algebra'
+  | 'algebra2-practice'
+  | 'game-24'
+  | 'set-game'
+  | 'crossroads-simulator'
+  | 'calculus1-course';
+export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta' | 'omega' | 'sigma';
 export type EcType = 'formative' | 'summative';
 
 export const CURRENCY_META: Record<CurrencyCode, { code: CurrencyCode; name: string; symbol: string; appId: AppId }> = {
@@ -9,9 +15,10 @@ export const CURRENCY_META: Record<CurrencyCode, { code: CurrencyCode; name: str
   delta: { code: 'delta', name: 'Delta', symbol: 'δ', appId: 'game-24' },
   zeta: { code: 'zeta', name: 'Zeta', symbol: 'ζ', appId: 'set-game' },
   omega: { code: 'omega', name: 'Omega', symbol: 'ω', appId: 'crossroads-simulator' },
+  sigma: { code: 'sigma', name: 'Sigma', symbol: 'σ', appId: 'calculus1-course' },
 };
 
-export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = ['phi', 'alpha', 'delta', 'zeta', 'omega'];
+export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = ['phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma'];
 
 export function formatMoney(code: CurrencyCode, amount: number): string {
   const sym = CURRENCY_META[code].symbol;

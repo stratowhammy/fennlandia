@@ -58,7 +58,7 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
             </div>
 
             <p className="text-slate-200 text-sm leading-relaxed">
-              Three math apps under one roof: Financial Algebra Simulator, Algebra 2 Practice, and the 24 Game.
+              Six apps under one roof: Financial Algebra, Algebra 2 Practice, the 24 Game, Set, Crossroads, and Calculus 1.
             </p>
 
             <div className="mt-6 space-y-3 text-xs text-slate-200/90">
