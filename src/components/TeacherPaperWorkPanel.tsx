@@ -1,0 +1,393 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Download,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  MessageSquare,
+  RefreshCw,
+  Send,
+} from 'lucide-react';
+import {
+  apiFetchSubmissionPdfBlob,
+  apiGetClassSubmissions,
+  apiGetSubmissionMessages,
+  apiPostSubmissionMessage,
+  type ClassroomSummary,
+  type PdfSubmissionSummary,
+  type SectionSubmissionGroup,
+  type SubmissionMessage,
+} from '../api/client';
+
+interface TeacherPaperWorkPanelProps {
+  classes: ClassroomSummary[];
+  selectedClassId: string;
+  onSelectClass: (id: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
+  classes,
+  selectedClassId,
+  onSelectClass,
+  onNotify,
+}) => {
+  const [submissions, setSubmissions] = useState<PdfSubmissionSummary[]>([]);
+  const [bySection, setBySection] = useState<SectionSubmissionGroup[]>([]);
+  const [activeSectionKey, setActiveSectionKey] = useState<string>('all');
+  const [activeSubId, setActiveSubId] = useState<string | null>(null);
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [messages, setMessages] = useState<SubmissionMessage[]>([]);
+  const [draftMsg, setDraftMsg] = useState('');
+  const [sending, setSending] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  const loadSubmissions = useCallback(async () => {
+    if (!selectedClassId) {
+      setSubmissions([]);
+      setBySection([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await apiGetClassSubmissions(selectedClassId);
+      setSubmissions(res.submissions);
+      setBySection(res.bySection);
+    } catch {
+      onNotifyRef.current('Could not load student PDF submissions.');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedClassId]);
+
+  useEffect(() => {
+    setActiveSectionKey('all');
+    setActiveSubId(null);
+    setMessages([]);
+    void loadSubmissions();
+  }, [loadSubmissions]);
+
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
+    };
+  }, [pdfBlobUrl]);
+
+  const visibleSubmissions =
+    activeSectionKey === 'all'
+      ? submissions
+      : submissions.filter((s) => `${s.appId}::${s.sectionId}` === activeSectionKey);
+
+  const activeSub = submissions.find((s) => s.id === activeSubId) ?? null;
+
+  const openSubmission = async (sub: PdfSubmissionSummary) => {
+    setActiveSubId(sub.id);
+    setPdfLoading(true);
+    setMessages([]);
+    try {
+      const [blob, msgRes] = await Promise.all([
+        apiFetchSubmissionPdfBlob(sub.id),
+        apiGetSubmissionMessages(sub.id),
+      ]);
+      if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
+      const url = URL.createObjectURL(blob);
+      setPdfBlobUrl(url);
+      setMessages(msgRes.messages);
+    } catch {
+      onNotify('Could not open this student PDF.');
+    } finally {
+      setPdfLoading(false);
+    }
+  };
+
+  const handleDownload = async () => {
+    if (!activeSub) return;
+    try {
+      const blob = await apiFetchSubmissionPdfBlob(activeSub.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = activeSub.originalFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      onNotify('Could not download PDF.');
+    }
+  };
+
+  const handleOpenNewTab = () => {
+    if (!pdfBlobUrl) return;
+    window.open(pdfBlobUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleSendFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSub || !draftMsg.trim()) return;
+    setSending(true);
+    try {
+      const res = await apiPostSubmissionMessage(activeSub.id, draftMsg.trim());
+      setMessages((prev) => [...prev, res.message]);
+      setDraftMsg('');
+      setSubmissions((prev) =>
+        prev.map((s) =>
+          s.id === activeSub.id
+            ? { ...s, messageCount: s.messageCount + 1, latestMessage: res.message }
+            : s
+        )
+      );
+      onNotify(`Feedback sent to student #${activeSub.accountNumber}!`);
+    } catch {
+      onNotify('Could not send feedback message.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      {/* Left 4 Columns: Class, Sections, and Turned-In Students */}
+      <aside className="lg:col-span-4 space-y-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-bold text-slate-700">Class:</label>
+            <button
+              type="button"
+              onClick={() => void loadSubmissions()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" /> Refresh
+            </button>
+          </div>
+          <select
+            value={selectedClassId}
+            onChange={(e) => onSelectClass(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+          >
+            {classes.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.studentCount} students)
+              </option>
+            ))}
+          </select>
+
+          <div className="pt-1 space-y-1">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+              <FolderOpen className="w-3 h-3" /> Sections With PDFs
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSectionKey('all')}
+              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center justify-between cursor-pointer ${
+                activeSectionKey === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
+              }`}
+            >
+              <span>All Sections</span>
+              <span className="font-mono tabular-nums">{submissions.length}</span>
+            </button>
+            {bySection.map((sec) => {
+              const key = `${sec.appId}::${sec.sectionId}`;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setActiveSectionKey(key)}
+                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer ${
+                    activeSectionKey === key ? 'bg-blue-600 text-white font-bold' : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  <span className="truncate">{sec.sectionTitle}</span>
+                  <span className="font-mono text-[10px] tabular-nums shrink-0">
+                    {sec.studentAccounts.length} {sec.studentAccounts.length === 1 ? 'student' : 'students'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs space-y-2">
+          <div className="text-xs font-bold text-slate-800">
+            Turned-In Student PDFs ({visibleSubmissions.length})
+          </div>
+          {loading ? (
+            <div className="text-xs text-slate-500">Loading submissions...</div>
+          ) : visibleSubmissions.length === 0 ? (
+            <div className="text-xs text-slate-500 py-4 text-center">
+              No students have turned in a PDF here yet.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[420px] overflow-y-auto">
+              {visibleSubmissions.map((sub) => {
+                const selected = sub.id === activeSubId;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => void openSubmission(sub)}
+                    className={`w-full text-left rounded-xl border p-2.5 transition cursor-pointer ${
+                      selected
+                        ? 'border-blue-600 bg-blue-50'
+                        : 'border-slate-200 bg-white hover:border-slate-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-black text-slate-900">
+                        Student #{sub.accountNumber}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 tabular-nums">
+                        <MessageSquare className="w-3 h-3" /> {sub.messageCount}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-semibold text-blue-700 truncate mt-0.5">
+                      {sub.sectionTitle}
+                    </div>
+                    <div className="text-[11px] text-slate-700 truncate mt-0.5">
+                      {sub.originalFilename} ({formatBytes(sub.sizeBytes)})
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      {new Date(sub.createdAt).toLocaleString()}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Right 8 Columns: Inline PDF Reader & Direct Feedback Box */}
+      <section className="lg:col-span-8">
+        {!activeSub ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500 shadow-xs">
+            <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+            Select a student PDF from the left to read it here and send feedback.
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+              <div className="min-w-0">
+                <div className="text-sm font-black text-slate-900">
+                  Student #{activeSub.accountNumber} — {activeSub.sectionTitle}
+                </div>
+                <div className="text-xs text-slate-600 truncate">
+                  {activeSub.originalFilename} ({formatBytes(activeSub.sizeBytes)})
+                </div>
+                {activeSub.studentNote && (
+                  <div className="text-xs text-slate-700 italic mt-0.5">
+                    Student note: “{activeSub.studentNote}”
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleDownload()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download PDF
+                </button>
+                <button
+                  type="button"
+                  disabled={!pdfBlobUrl}
+                  onClick={handleOpenNewTab}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 disabled:opacity-45 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open
+                </button>
+              </div>
+            </div>
+
+            {/* Inline PDF Reader */}
+            <div className="w-full h-[420px] rounded-xl border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center">
+              {pdfLoading ? (
+                <span className="text-xs text-slate-500">Loading PDF document...</span>
+              ) : pdfBlobUrl ? (
+                <object
+                  data={pdfBlobUrl}
+                  type="application/pdf"
+                  className="w-full h-full"
+                  aria-label="Student Paper Work PDF"
+                >
+                  <iframe
+                    src={pdfBlobUrl}
+                    title="Student Paper Work PDF"
+                    className="w-full h-full"
+                  />
+                </object>
+              ) : (
+                <span className="text-xs text-slate-500">PDF preview unavailable — click Download PDF.</span>
+              )}
+            </div>
+
+            {/* Direct Teacher Feedback Box */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                <MessageSquare className="w-4 h-4 text-emerald-600" />
+                Direct Feedback Messages ({messages.length})
+              </div>
+
+              <div className="space-y-2 max-h-44 overflow-y-auto">
+                {messages.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    No feedback sent yet. Write a note below for student #{activeSub.accountNumber}.
+                  </p>
+                ) : (
+                  messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`rounded-lg px-3 py-2 text-xs border ${
+                        m.senderRole === 'student'
+                          ? 'bg-white border-slate-200 text-slate-800 mr-8'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-950 ml-8'
+                      }`}
+                    >
+                      <div className="text-[10px] font-bold uppercase opacity-75">
+                        {m.senderRole === 'student' ? `Student #${m.senderAccountNumber}` : 'Teacher'} •{' '}
+                        {new Date(m.createdAt).toLocaleString()}
+                      </div>
+                      <div className="mt-0.5 whitespace-pre-wrap">{m.body}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form onSubmit={handleSendFeedback} className="space-y-2">
+                <textarea
+                  value={draftMsg}
+                  onChange={(e) => setDraftMsg(e.target.value)}
+                  rows={2}
+                  placeholder="Write feedback on this paper work..."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:outline-none focus:border-emerald-600"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={sending || !draftMsg.trim()}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {sending ? 'Sending...' : 'Send Feedback'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

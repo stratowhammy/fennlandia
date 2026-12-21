@@ -5,6 +5,7 @@ import {
   Coins,
   Download,
   FileSearch,
+  FileText,
   Gavel,
   KeyRound,
   LogOut,
@@ -77,6 +78,7 @@ import { ALL_MODULES } from '../curriculum';
 import { formatCurrency } from '../math/decimalConfig';
 import { computeAccountSummaryStats, formatDuration } from '../state/accounts';
 import { normalizeModuleProgress, normalizeSimulatorState, type SimulatorState } from '../state/store';
+import { TeacherPaperWorkPanel } from './TeacherPaperWorkPanel';
 
 interface StaffDashboardProps {
   user: PlatformUser;
@@ -85,7 +87,7 @@ interface StaffDashboardProps {
   onLogout: () => void;
 }
 
-type StaffTab = 'classes' | 'analytics' | 'store' | 'auctions' | 'answerKeys' | 'admin';
+type StaffTab = 'classes' | 'analytics' | 'paperwork' | 'store' | 'auctions' | 'answerKeys' | 'admin';
 
 export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   user,
@@ -424,6 +426,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
             {[
               { id: 'classes' as const, label: 'Classes & Accounts', icon: Users },
               { id: 'analytics' as const, label: 'Student Progress', icon: BarChart3 },
+              { id: 'paperwork' as const, label: 'Paper Work', icon: FileText },
               { id: 'store' as const, label: 'Classroom Store', icon: ShoppingBag },
               { id: 'auctions' as const, label: 'Extra Credit Auctions', icon: Gavel },
               { id: 'answerKeys' as const, label: 'Answer Keys', icon: FileSearch },
@@ -1108,6 +1111,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </>
             )}
           </section>
+        )}
+
+        {/* TAB: PAPER WORK PDF SUBMISSIONS & DIRECT FEEDBACK */}
+        {activeTab === 'paperwork' && (
+          <TeacherPaperWorkPanel
+            classes={classes}
+            selectedClassId={selectedClassId}
+            onSelectClass={setSelectedClassId}
+            onNotify={flash}
+          />
         )}
 
         {/* TAB 3: CLASSROOM STORE MANAGER */}

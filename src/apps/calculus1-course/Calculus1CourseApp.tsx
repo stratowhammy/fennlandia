@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Circle,
   Eye,
+  FileUp,
   GripHorizontal,
   HelpCircle,
   ListChecks,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react';
 import { apiAwardPoints, apiGetAppState, apiSaveAppState } from '../../api/client';
 import { MathFormula, MathText } from '../../components/MathText';
+import { StudentPaperWorkPanel } from '../../components/StudentPaperWorkPanel';
 import {
   CALCULUS1_CHAPTERS,
   CALCULUS1_UNITS,
@@ -53,7 +55,7 @@ export interface Calculus1CourseAppProps {
   accountNumber?: string;
 }
 
-type StudyTab = 'concept' | 'example' | 'practice';
+type StudyTab = 'concept' | 'example' | 'practice' | 'paperwork';
 type DockSize = 'compact' | 'standard' | 'wide';
 
 interface YoutubePlayerLike {
@@ -151,6 +153,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
   const [attemptCountHere, setAttemptCountHere] = useState(0);
   const [solutionRevealed, setSolutionRevealed] = useState(false);
   const [chapterFinishedBanner, setChapterFinishedBanner] = useState(false);
+  const [paperBadge, setPaperBadge] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   // Video player refs (single persistent DOM node across docked/floating toggles)
@@ -1007,6 +1010,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                     { id: 'concept', label: 'Concept Guide', Icon: BookOpen },
                     { id: 'example', label: 'Worked Example', Icon: Eye },
                     { id: 'practice', label: 'Practice Lab', Icon: ListChecks },
+                    { id: 'paperwork', label: paperBadge > 0 ? `Paper Work (${paperBadge})` : 'Paper Work', Icon: FileUp },
                   ] as const
                 ).map(({ id, label, Icon }) => (
                   <button
@@ -1235,6 +1239,15 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                       </div>
                     )}
                   </div>
+                )}
+
+                {studyTab === 'paperwork' && (
+                  <StudentPaperWorkPanel
+                    appId="calculus1-course"
+                    sectionId={chapter.id}
+                    sectionTitle={`Ch ${chapter.chapterNumber}: ${chapter.title}`}
+                    onCountChange={(count, msgs) => setPaperBadge(count + msgs)}
+                  />
                 )}
               </div>
             </div>

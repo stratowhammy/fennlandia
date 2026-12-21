@@ -419,6 +419,29 @@ function initSchema(db: DatabaseSync) {
       quantity_bought INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (auction_cycle_id, account_number)
     );
+
+    -- Paper Work PDF Submissions & Direct Teacher Feedback Messages
+    CREATE TABLE IF NOT EXISTS pdf_submissions (
+      id TEXT PRIMARY KEY,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      app_id TEXT NOT NULL,
+      section_id TEXT NOT NULL,
+      section_title TEXT NOT NULL,
+      original_filename TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      pdf_data BLOB NOT NULL,
+      student_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS submission_messages (
+      id TEXT PRIMARY KEY,
+      submission_id TEXT NOT NULL REFERENCES pdf_submissions(id) ON DELETE CASCADE,
+      sender_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      sender_role TEXT NOT NULL CHECK (sender_role IN ('student', 'teacher', 'admin')),
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
 }
 

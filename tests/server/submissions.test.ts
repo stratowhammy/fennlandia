@@ -1,0 +1,153 @@
+import http from 'node:http';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../../server/app';
+import { createDatabase } from '../../server/db';
+
+const SAMPLE_PDF = Buffer.from(
+  '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n',
+  'ascii'
+);
+
+describe('Paper Work PDF Uploads, Inline Viewer Access & Direct Feedback API', () => {
+  let server: http.Server;
+  let baseUrl = '';
+
+  beforeAll(async () => {
+    const db = createDatabase(':memory:');
+    const app = createApp(db);
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object') baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+  });
+
+  afterAll(async () => {
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const api = async (urlPath: string, method = 'GET', token?: string, body?: unknown) => {
+    const res = await fetch(`${baseUrl}${urlPath}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: (await res.json()) as Record<string, any> };
+  };
+
+  it('validates PDFs, scopes teacher access by class, serves exact bytes, and supports feedback threads', async () => {
+    const adminLogin = await api('/api/auth/login', 'POST', undefined, {
+      accountNumber: '900001',
+      password: 'Admin2026',
+    });
+    const adminToken = adminLogin.data.token as string;
+
+    // Create a second unrelated teacher
+    const otherTeacher = await api('/api/admin/teachers', 'POST', adminToken, { count: 1 });
+    const t2Cred = otherTeacher.data.created[0] as { accountNumber: string; password: string };
+    const t2Login = await api('/api/auth/login', 'POST', undefined, {
+      accountNumber: t2Cred.accountNumber,
+      password: t2Cred.password,
+    });
+    const t2Token = t2Login.data.token as string;
+
+    // Teacher 1 creates a class with 2 students
+    const t1Login = await api('/api/auth/login', 'POST', undefined, {
+      accountNumber: '800001',
+      password: 'Teach2026',
+    });
+    const t1Token = t1Login.data.token as string;
+
+    const cls = await api('/api/classes', 'POST', t1Token, {
+      name: 'Calc Period 2',
+      classSize: 2,
+      enabledApps: ['calculus1-course'],
+    });
+    const classId = cls.data.class.id as string;
+    const [s1Cred, s2Cred] = cls.data.createdAccounts as Array<{ accountNumber: string; password: string }>;
+
+    const s1Token = (await api('/api/auth/login', 'POST', undefined, {
+      accountNumber: s1Cred.accountNumber,
+      password: s1Cred.password,
+    })).data.token as string;
+    const s2Token = (await api('/api/auth/login', 'POST', undefined, {
+      accountNumber: s2Cred.accountNumber,
+      password: s2Cred.password,
+    })).data.token as string;
+
+    // Reject non-PDF payload
+    const bad = await api('/api/submissions/pdf', 'POST', s1Token, {
+      appId: 'calculus1-course',
+      sectionId: 'u1-ch06',
+      sectionTitle: 'Chapter 6: Case 2: factor and cancel',
+      filename: 'fake.pdf',
+      dataBase64: Buffer.from('NOT A REAL PDF FILE').toString('base64'),
+    });
+    expect(bad.status).toBe(400);
+
+    // Valid PDF upload succeeds
+    const good = await api('/api/submissions/pdf', 'POST', s1Token, {
+      appId: 'calculus1-course',
+      sectionId: 'u1-ch06',
+      sectionTitle: 'Chapter 6: Case 2: factor and cancel',
+      filename: 'factoring-work.pdf',
+      dataBase64: `data:application/pdf;base64,${SAMPLE_PDF.toString('base64')}`,
+      studentNote: 'Double-checked step 2!',
+    });
+    expect(good.status).toBe(201);
+    const subId = good.data.submission.id as string;
+
+    // Student sees their own submission
+    const mine = await api('/api/submissions/mine?appId=calculus1-course&sectionId=u1-ch06', 'GET', s1Token);
+    expect(mine.status).toBe(200);
+    expect(mine.data.submissions).toHaveLength(1);
+    expect(mine.data.submissions[0].originalFilename).toBe('factoring-work.pdf');
+
+    // Managing teacher sees it grouped by section
+    const classSubs = await api(`/api/submissions/class/${classId}`, 'GET', t1Token);
+    expect(classSubs.status).toBe(200);
+    expect(classSubs.data.bySection).toHaveLength(1);
+    expect(classSubs.data.bySection[0].studentAccounts).toEqual([s1Cred.accountNumber]);
+
+    // Unrelated teacher gets 403
+    const forbiddenTeacher = await api(`/api/submissions/class/${classId}`, 'GET', t2Token);
+    expect(forbiddenTeacher.status).toBe(403);
+
+    // Another student gets 403 on file download
+    const s2File = await fetch(`${baseUrl}/api/submissions/${subId}/file`, {
+      headers: { Authorization: `Bearer ${s2Token}` },
+    });
+    expect(s2File.status).toBe(403);
+
+    // Managing teacher gets exact PDF bytes with application/pdf + nosniff
+    const t1File = await fetch(`${baseUrl}/api/submissions/${subId}/file`, {
+      headers: { Authorization: `Bearer ${t1Token}` },
+    });
+    expect(t1File.status).toBe(200);
+    expect(t1File.headers.get('content-type')).toContain('application/pdf');
+    expect(t1File.headers.get('x-content-type-options')).toBe('nosniff');
+    const gotBytes = Buffer.from(await t1File.arrayBuffer());
+    expect(gotBytes.equals(SAMPLE_PDF)).toBe(true);
+
+    // Teacher posts feedback & student replies
+    const fb = await api(`/api/submissions/${subId}/messages`, 'POST', t1Token, {
+      body: 'Great factoring on step 2!',
+    });
+    expect(fb.status).toBe(201);
+
+    const reply = await api(`/api/submissions/${subId}/messages`, 'POST', s1Token, {
+      body: 'Thank you!',
+    });
+    expect(reply.status).toBe(201);
+
+    const thread = await api(`/api/submissions/${subId}/messages`, 'GET', s1Token);
+    expect(thread.data.messages).toHaveLength(2);
+    expect(thread.data.messages[0].body).toBe('Great factoring on step 2!');
+    expect(thread.data.messages[1].body).toBe('Thank you!');
+  });
+});

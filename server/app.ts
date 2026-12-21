@@ -1474,5 +1474,380 @@ export function createApp(db: DatabaseSync) {
     });
   });
 
+  // ---- Paper Work PDF Submissions & Direct Teacher Feedback ----
+  const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
+
+  const canAccessSubmission = (actor: UserRow, ownerAccountNumber: string): boolean => {
+    if (actor.role === 'admin') return true;
+    if (actor.account_number === ownerAccountNumber) return true;
+    if (actor.role === 'teacher') {
+      const student = db
+        .prepare('SELECT * FROM users WHERE account_number = ?')
+        .get(ownerAccountNumber) as UserRow | undefined;
+      if (student && canManageStudent(actor, student)) return true;
+    }
+    return false;
+  };
+
+  const sanitizePdfFilename = (raw: string): string => {
+    const base = String(raw || 'paper-work.pdf')
+      .replace(/[/\\]/g, '')
+      .replace(/[^A-Za-z0-9._ -]/g, '_')
+      .trim()
+      .slice(0, 120);
+    if (!base) return 'paper-work.pdf';
+    return base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
+  };
+
+  const formatSubmissionRow = (row: {
+    id: string;
+    account_number: string;
+    app_id: string;
+    section_id: string;
+    section_title: string;
+    original_filename: string;
+    size_bytes: number;
+    student_note: string;
+    created_at: string;
+  }) => {
+    const msgStats = db
+      .prepare('SELECT COUNT(*) as c FROM submission_messages WHERE submission_id = ?')
+      .get(row.id) as { c: number };
+    const latestMsg = db
+      .prepare(
+        'SELECT id, sender_account_number, sender_role, body, created_at FROM submission_messages WHERE submission_id = ? ORDER BY created_at DESC LIMIT 1'
+      )
+      .get(row.id) as
+      | {
+          id: string;
+          sender_account_number: string;
+          sender_role: string;
+          body: string;
+          created_at: string;
+        }
+      | undefined;
+
+    return {
+      id: row.id,
+      accountNumber: row.account_number,
+      appId: row.app_id,
+      sectionId: row.section_id,
+      sectionTitle: row.section_title,
+      originalFilename: row.original_filename,
+      sizeBytes: row.size_bytes,
+      studentNote: row.student_note,
+      createdAt: row.created_at,
+      messageCount: msgStats.c,
+      latestMessage: latestMsg
+        ? {
+            id: latestMsg.id,
+            senderAccountNumber: latestMsg.sender_account_number,
+            senderRole: latestMsg.sender_role,
+            body: latestMsg.body,
+            createdAt: latestMsg.created_at,
+          }
+        : null,
+    };
+  };
+
+  app.post(
+    '/api/submissions/pdf',
+    express.json({ limit: '15mb' }),
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const appId = String(req.body?.appId ?? '').trim();
+      const sectionId = String(req.body?.sectionId ?? '').trim().slice(0, 80);
+      const sectionTitle = String(req.body?.sectionTitle ?? '').trim().slice(0, 160);
+      const filename = sanitizePdfFilename(String(req.body?.filename ?? 'paper-work.pdf'));
+      const studentNote = String(req.body?.studentNote ?? '').trim().slice(0, 1000);
+      let dataBase64 = String(req.body?.dataBase64 ?? '').trim();
+
+      if (!appId || !sectionId || !sectionTitle) {
+        res.status(400).json({ error: 'App, section, and section title are required.' });
+        return;
+      }
+      if (!dataBase64) {
+        res.status(400).json({ error: 'Please select a PDF file to upload.' });
+        return;
+      }
+      if (dataBase64.includes(',')) {
+        dataBase64 = dataBase64.slice(dataBase64.indexOf(',') + 1);
+      }
+
+      const buf = Buffer.from(dataBase64, 'base64');
+      if (buf.length === 0) {
+        res.status(400).json({ error: 'Uploaded file appears to be empty.' });
+        return;
+      }
+      if (buf.length > MAX_PDF_BYTES) {
+        res.status(400).json({ error: 'PDF file must be 10 MB or smaller.' });
+        return;
+      }
+      if (buf.length < 5 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        res.status(400).json({ error: 'Only valid PDF documents (.pdf) are allowed.' });
+        return;
+      }
+
+      const id = `pdf-${crypto.randomBytes(6).toString('hex')}`;
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO pdf_submissions (id, account_number, app_id, section_id, section_title, original_filename, size_bytes, pdf_data, student_note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        req.user!.account_number,
+        appId,
+        sectionId,
+        sectionTitle,
+        filename,
+        buf.length,
+        new Uint8Array(buf),
+        studentNote,
+        now
+      );
+
+      res.status(201).json({
+        submission: formatSubmissionRow({
+          id,
+          account_number: req.user!.account_number,
+          app_id: appId,
+          section_id: sectionId,
+          section_title: sectionTitle,
+          original_filename: filename,
+          size_bytes: buf.length,
+          student_note: studentNote,
+          created_at: now,
+        }),
+      });
+    }
+  );
+
+  app.get('/api/submissions/mine', requireAuth, (req: AuthedRequest, res) => {
+    const appId = req.query.appId ? String(req.query.appId) : null;
+    const sectionId = req.query.sectionId ? String(req.query.sectionId) : null;
+
+    let sql = `
+      SELECT id, account_number, app_id, section_id, section_title, original_filename, size_bytes, student_note, created_at
+      FROM pdf_submissions
+      WHERE account_number = ?
+    `;
+    const params: string[] = [req.user!.account_number];
+    if (appId) {
+      sql += ' AND app_id = ?';
+      params.push(appId);
+    }
+    if (sectionId) {
+      sql += ' AND section_id = ?';
+      params.push(sectionId);
+    }
+    sql += ' ORDER BY created_at DESC';
+
+    const rows = db.prepare(sql).all(...params) as Array<{
+      id: string;
+      account_number: string;
+      app_id: string;
+      section_id: string;
+      section_title: string;
+      original_filename: string;
+      size_bytes: number;
+      student_note: string;
+      created_at: string;
+    }>;
+
+    res.json({ submissions: rows.map(formatSubmissionRow) });
+  });
+
+  app.get('/api/submissions/class/:classId', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+    const cls = db
+      .prepare('SELECT * FROM classes WHERE id = ?')
+      .get(String(req.params.classId)) as ClassRow | undefined;
+    if (!cls) {
+      res.status(404).json({ error: 'Class not found.' });
+      return;
+    }
+    if (!canManageClass(req.user!, cls)) {
+      res.status(403).json({ error: 'You do not manage this class.' });
+      return;
+    }
+
+    const appId = req.query.appId ? String(req.query.appId) : null;
+    const sectionId = req.query.sectionId ? String(req.query.sectionId) : null;
+
+    let sql = `
+      SELECT p.id, p.account_number, p.app_id, p.section_id, p.section_title, p.original_filename, p.size_bytes, p.student_note, p.created_at
+      FROM pdf_submissions p
+      INNER JOIN users u ON u.account_number = p.account_number
+      WHERE u.class_id = ?
+    `;
+    const params: string[] = [cls.id];
+    if (appId) {
+      sql += ' AND p.app_id = ?';
+      params.push(appId);
+    }
+    if (sectionId) {
+      sql += ' AND p.section_id = ?';
+      params.push(sectionId);
+    }
+    sql += ' ORDER BY p.created_at DESC';
+
+    const rows = db.prepare(sql).all(...params) as Array<{
+      id: string;
+      account_number: string;
+      app_id: string;
+      section_id: string;
+      section_title: string;
+      original_filename: string;
+      size_bytes: number;
+      student_note: string;
+      created_at: string;
+    }>;
+
+    const formatted = rows.map(formatSubmissionRow);
+    const groupMap = new Map<
+      string,
+      { sectionId: string; sectionTitle: string; appId: string; submissionCount: number; studentSet: Set<string> }
+    >();
+    for (const s of formatted) {
+      const key = `${s.appId}::${s.sectionId}`;
+      const existing = groupMap.get(key) ?? {
+        sectionId: s.sectionId,
+        sectionTitle: s.sectionTitle,
+        appId: s.appId,
+        submissionCount: 0,
+        studentSet: new Set<string>(),
+      };
+      existing.submissionCount += 1;
+      existing.studentSet.add(s.accountNumber);
+      groupMap.set(key, existing);
+    }
+
+    const bySection = Array.from(groupMap.values())
+      .map((g) => ({
+        sectionId: g.sectionId,
+        sectionTitle: g.sectionTitle,
+        appId: g.appId,
+        submissionCount: g.submissionCount,
+        studentAccounts: Array.from(g.studentSet).sort(),
+      }))
+      .sort((a, b) => a.sectionTitle.localeCompare(b.sectionTitle));
+
+    res.json({ submissions: formatted, bySection });
+  });
+
+  app.get('/api/submissions/:submissionId/file', requireAuth, (req: AuthedRequest, res) => {
+    const row = db
+      .prepare('SELECT account_number, original_filename, pdf_data FROM pdf_submissions WHERE id = ?')
+      .get(String(req.params.submissionId)) as
+      | { account_number: string; original_filename: string; pdf_data: Uint8Array }
+      | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'PDF submission not found.' });
+      return;
+    }
+    if (!canAccessSubmission(req.user!, row.account_number)) {
+      res.status(403).json({ error: 'You do not have access to this PDF.' });
+      return;
+    }
+
+    const buf = Buffer.from(row.pdf_data);
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${sanitizePdfFilename(row.original_filename)}"`);
+    res.send(buf);
+  });
+
+  app.get('/api/submissions/:submissionId/messages', requireAuth, (req: AuthedRequest, res) => {
+    const sub = db
+      .prepare('SELECT id, account_number FROM pdf_submissions WHERE id = ?')
+      .get(String(req.params.submissionId)) as { id: string; account_number: string } | undefined;
+    if (!sub) {
+      res.status(404).json({ error: 'PDF submission not found.' });
+      return;
+    }
+    if (!canAccessSubmission(req.user!, sub.account_number)) {
+      res.status(403).json({ error: 'You do not have access to this feedback thread.' });
+      return;
+    }
+
+    const rows = db
+      .prepare(
+        'SELECT id, submission_id, sender_account_number, sender_role, body, created_at FROM submission_messages WHERE submission_id = ? ORDER BY created_at ASC'
+      )
+      .all(sub.id) as Array<{
+      id: string;
+      submission_id: string;
+      sender_account_number: string;
+      sender_role: string;
+      body: string;
+      created_at: string;
+    }>;
+
+    res.json({
+      messages: rows.map((m) => ({
+        id: m.id,
+        submissionId: m.submission_id,
+        senderAccountNumber: m.sender_account_number,
+        senderRole: m.sender_role,
+        body: m.body,
+        createdAt: m.created_at,
+      })),
+    });
+  });
+
+  app.post('/api/submissions/:submissionId/messages', requireAuth, (req: AuthedRequest, res) => {
+    const sub = db
+      .prepare('SELECT id, account_number FROM pdf_submissions WHERE id = ?')
+      .get(String(req.params.submissionId)) as { id: string; account_number: string } | undefined;
+    if (!sub) {
+      res.status(404).json({ error: 'PDF submission not found.' });
+      return;
+    }
+    if (!canAccessSubmission(req.user!, sub.account_number)) {
+      res.status(403).json({ error: 'You cannot send messages on this submission.' });
+      return;
+    }
+
+    const body = String(req.body?.body ?? '').trim();
+    if (!body || body.length > 2000) {
+      res.status(400).json({ error: 'Message must be between 1 and 2,000 characters.' });
+      return;
+    }
+
+    const id = `msg-${crypto.randomBytes(6).toString('hex')}`;
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO submission_messages (id, submission_id, sender_account_number, sender_role, body, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(id, sub.id, req.user!.account_number, req.user!.role, body, now);
+
+    res.status(201).json({
+      message: {
+        id,
+        submissionId: sub.id,
+        senderAccountNumber: req.user!.account_number,
+        senderRole: req.user!.role,
+        body,
+        createdAt: now,
+      },
+    });
+  });
+
+  app.delete('/api/submissions/:submissionId', requireAuth, (req: AuthedRequest, res) => {
+    const sub = db
+      .prepare('SELECT id, account_number FROM pdf_submissions WHERE id = ?')
+      .get(String(req.params.submissionId)) as { id: string; account_number: string } | undefined;
+    if (!sub) {
+      res.status(404).json({ error: 'PDF submission not found.' });
+      return;
+    }
+    if (req.user!.role !== 'admin' && req.user!.account_number !== sub.account_number) {
+      res.status(403).json({ error: 'Only the student who uploaded this PDF can remove it.' });
+      return;
+    }
+    db.prepare('DELETE FROM pdf_submissions WHERE id = ?').run(sub.id);
+    res.json({ ok: true });
+  });
+
   return app;
 }

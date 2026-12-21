@@ -558,3 +558,96 @@ export const apiResolveRedemption = (redemptionId: string, status: 'fulfilled' |
     method: 'PUT',
     body: JSON.stringify({ status }),
   });
+
+// ---- Paper Work PDF Submissions & Direct Feedback ----
+export interface SubmissionMessage {
+  id: string;
+  submissionId?: string;
+  senderAccountNumber: string;
+  senderRole: UserRole;
+  body: string;
+  createdAt: string;
+}
+
+export interface PdfSubmissionSummary {
+  id: string;
+  accountNumber: string;
+  appId: AppId;
+  sectionId: string;
+  sectionTitle: string;
+  originalFilename: string;
+  sizeBytes: number;
+  studentNote: string;
+  createdAt: string;
+  messageCount: number;
+  latestMessage: SubmissionMessage | null;
+}
+
+export interface SectionSubmissionGroup {
+  sectionId: string;
+  sectionTitle: string;
+  appId: AppId;
+  submissionCount: number;
+  studentAccounts: string[];
+}
+
+export const apiUploadPdfSubmission = (payload: {
+  appId: AppId;
+  sectionId: string;
+  sectionTitle: string;
+  filename: string;
+  dataBase64: string;
+  studentNote?: string;
+}) =>
+  apiFetch<{ submission: PdfSubmissionSummary }>('/api/submissions/pdf', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const apiGetMySubmissions = (params: { appId?: AppId; sectionId?: string } = {}) => {
+  const qs = new URLSearchParams();
+  if (params.appId) qs.set('appId', params.appId);
+  if (params.sectionId) qs.set('sectionId', params.sectionId);
+  const query = qs.toString();
+  return apiFetch<{ submissions: PdfSubmissionSummary[] }>(`/api/submissions/mine${query ? `?${query}` : ''}`);
+};
+
+export const apiGetClassSubmissions = (
+  classId: string,
+  params: { appId?: AppId; sectionId?: string } = {}
+) => {
+  const qs = new URLSearchParams();
+  if (params.appId) qs.set('appId', params.appId);
+  if (params.sectionId) qs.set('sectionId', params.sectionId);
+  const query = qs.toString();
+  return apiFetch<{ submissions: PdfSubmissionSummary[]; bySection: SectionSubmissionGroup[] }>(
+    `/api/submissions/class/${encodeURIComponent(classId)}${query ? `?${query}` : ''}`
+  );
+};
+
+export async function apiFetchSubmissionPdfBlob(submissionId: string): Promise<Blob> {
+  const token = getAuthToken();
+  const res = await fetch(`/api/submissions/${encodeURIComponent(submissionId)}/file`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    throw new Error('Could not load PDF document.');
+  }
+  return res.blob();
+}
+
+export const apiGetSubmissionMessages = (submissionId: string) =>
+  apiFetch<{ messages: SubmissionMessage[] }>(
+    `/api/submissions/${encodeURIComponent(submissionId)}/messages`
+  );
+
+export const apiPostSubmissionMessage = (submissionId: string, body: string) =>
+  apiFetch<{ message: SubmissionMessage }>(
+    `/api/submissions/${encodeURIComponent(submissionId)}/messages`,
+    { method: 'POST', body: JSON.stringify({ body }) }
+  );
+
+export const apiDeleteSubmission = (submissionId: string) =>
+  apiFetch<{ ok: boolean }>(`/api/submissions/${encodeURIComponent(submissionId)}`, {
+    method: 'DELETE',
+  });
