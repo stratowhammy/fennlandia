@@ -13,12 +13,19 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const cleanedAccount = accountNumber.trim().replace(/^#/, '').replace(/\s+/g, '');
+  const hasInvalidChars = cleanedAccount.length > 0 && !/^\d+$/.test(cleanedAccount);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!/^\d+$/.test(cleanedAccount)) {
+      setError('Account numbers use digits only (0–9), for example: 100001.');
+      return;
+    }
     setLoading(true);
     try {
-      const res = await apiLogin(accountNumber, password);
+      const res = await apiLogin(cleanedAccount, password);
       setAuthToken(res.token);
       onLogin(res.user, res.apps);
     } catch (err) {
@@ -90,22 +97,39 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
             Enter your <strong>account number</strong> and <strong>password</strong> to sign in.
           </p>
 
-          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          <form onSubmit={handleSubmit} autoComplete="off" className="mt-5 space-y-4">
             <div>
               <label htmlFor="loginAccountNumber" className="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">
                 Account Number
               </label>
               <input
                 id="loginAccountNumber"
+                name="fennlandia_account_number"
                 type="text"
                 inputMode="numeric"
-                autoComplete="username"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                autoFocus
                 placeholder="e.g., 482913"
                 value={accountNumber}
-                onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, ''))}
-                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-base font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+                onChange={(e) => {
+                  setAccountNumber(e.target.value);
+                  if (error) setError(null);
+                }}
+                className={`w-full rounded-lg border px-3.5 py-2.5 text-base font-mono tracking-wider focus:outline-none focus:ring-2 ${
+                  hasInvalidChars
+                    ? 'border-amber-400 focus:ring-amber-500 focus:border-amber-500'
+                    : 'border-slate-300 focus:ring-teal-600 focus:border-teal-600'
+                }`}
                 required
               />
+              {hasInvalidChars && (
+                <p className="text-[11px] text-amber-700 mt-1">
+                  Account numbers use digits only (0–9).
+                </p>
+              )}
             </div>
 
             <div>
@@ -115,8 +139,9 @@ export const PlatformLogin: React.FC<PlatformLoginProps> = ({ onLogin }) => {
               <div className="relative">
                 <input
                   id="loginPassword"
+                  name="fennlandia_password"
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
+                  autoComplete="off"
                   placeholder="Enter password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

@@ -209,7 +209,7 @@ export function createApp(db: DatabaseSync) {
 
   // ---- Auth ----
   app.post('/api/auth/login', (req, res) => {
-    const accountNumber = String(req.body?.accountNumber ?? '').trim();
+    const accountNumber = String(req.body?.accountNumber ?? '').trim().replace(/^#/, '').replace(/\s+/g, '');
     const password = String(req.body?.password ?? '').trim();
     if (!/^\d+$/.test(accountNumber)) {
       res.status(400).json({ error: 'Account number must contain digits only.' });

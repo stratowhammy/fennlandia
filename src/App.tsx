@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useReducer, useRef, useState } from 'rea
 import {
   apiAwardPoints,
   apiGetAppState,
-  apiLogout,
   apiMe,
   apiSaveAppState,
   getAuthToken,
@@ -47,6 +46,7 @@ export const App: React.FC = () => {
   const [apps, setApps] = useState<AppCatalogEntry[]>([]);
   const [studentView, setStudentView] = useState<StudentView>('hub');
   const [showChangePassword, setShowChangePassword] = useState(false);
+  const [loginMountKey, setLoginMountKey] = useState(0);
 
   // Financial Algebra Simulator state (synced to backend app_progress)
   const [faLoaded, setFaLoaded] = useState(false);
@@ -129,21 +129,31 @@ export const App: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    try {
-      await apiLogout();
-    } catch {
-      // Ignore network errors on logout
-    }
+    const token = getAuthToken();
     setAuthToken(null);
     setUser(null);
     setStudentView('hub');
     setShowChangePassword(false);
+    setLoginMountKey((k) => k + 1);
+    if (token) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Ignore network errors on logout
+      }
+    }
   };
 
   const handlePointsUpdated = useCallback((newPoints: number) => {
     setUser((prev) => (prev ? { ...prev, platformPoints: newPoints } : prev));
+    if (!getAuthToken()) return;
     apiMe()
-      .then((res) => setUser(res.user))
+      .then((res) => {
+        if (getAuthToken()) setUser(res.user);
+      })
       .catch(() => {});
   }, []);
 
@@ -195,7 +205,7 @@ export const App: React.FC = () => {
   }
 
   if (!user) {
-    return <PlatformLogin onLogin={handleLogin} />;
+    return <PlatformLogin key={loginMountKey} onLogin={handleLogin} />;
   }
 
   // Staff View (Teacher or Admin)
