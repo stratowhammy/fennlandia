@@ -68,6 +68,19 @@ function randInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
+function fmtQuadExpr(a: number, b: number, c: number): string {
+  const lead = a === 1 ? 'x²' : a === -1 ? '−x²' : `${a < 0 ? '−' : ''}${Math.abs(a)}x²`;
+  const mid = b === 0 ? '' : b > 0 ? ` + ${b === 1 ? '' : b}x` : ` − ${Math.abs(b) === 1 ? '' : Math.abs(b)}x`;
+  const tail = c === 0 ? '' : c > 0 ? ` + ${c}` : ` − ${Math.abs(c)}`;
+  return `${lead}${mid}${tail}`;
+}
+
+function fmtLineExpr(m: number, b: number): string {
+  const slope = m === 1 ? 'x' : m === -1 ? '−x' : `${m < 0 ? '−' : ''}${Math.abs(m)}x`;
+  const intercept = b === 0 ? '' : b > 0 ? ` + ${b}` : ` − ${Math.abs(b)}`;
+  return `${slope}${intercept}`;
+}
+
 export function generateAlgebra2Problem(skillId: Algebra2SkillId): Algebra2Problem {
   const uid = `${skillId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -82,7 +95,7 @@ export function generateAlgebra2Problem(skillId: Algebra2SkillId): Algebra2Probl
         return {
           id: uid,
           skillId,
-          prompt: `Find the x-coordinate of the vertex (axis of symmetry) for f(x) = ${a}x² ${b >= 0 ? `+ ${b}` : `− ${Math.abs(b)}`}x ${c >= 0 ? `+ ${c}` : `− ${Math.abs(c)}`}.`,
+          prompt: `Find the x-coordinate of the vertex (axis of symmetry) for f(x) = ${fmtQuadExpr(a, b, c)}.`,
           formulaHint: 'x = −b / (2a)',
           steps: [
             `Identify a = ${a} and b = ${b}.`,
@@ -101,7 +114,7 @@ export function generateAlgebra2Problem(skillId: Algebra2SkillId): Algebra2Probl
       return {
         id: uid,
         skillId,
-        prompt: `Solve x² ${b >= 0 ? `+ ${b}` : `− ${Math.abs(b)}`}x + ${c} = 0. Enter the LARGER root.`,
+        prompt: `Solve ${fmtQuadExpr(1, b, c)} = 0. Enter the LARGER root.`,
         formulaHint: 'Factor (x − r₁)(x − r₂) = 0 or Quadratic Formula',
         steps: [
           `Find two numbers that multiply to ${c} and add to ${b}.`,
@@ -121,10 +134,11 @@ export function generateAlgebra2Problem(skillId: Algebra2SkillId): Algebra2Probl
         const ratePct = [5, 10, 20, 25][randInt(0, 3)];
         const t = randInt(2, 4);
         const exact = Number((start * Math.pow(1 + ratePct / 100, t)).toFixed(2));
+        const roundNote = Number.isInteger(exact) ? '' : ' (round to 2 decimal places)';
         return {
           id: uid,
           skillId,
-          prompt: `A quantity starts at ${start} and grows by ${ratePct}% per year. What is its value after ${t} years?`,
+          prompt: `A quantity starts at ${start} and grows by ${ratePct}% per year. What is its value after ${t} years${roundNote}?`,
           formulaHint: 'y = A(1 + r)^t',
           steps: [
             `Write the growth factor: 1 + ${(ratePct / 100).toFixed(2)}.`,
@@ -133,17 +147,18 @@ export function generateAlgebra2Problem(skillId: Algebra2SkillId): Algebra2Probl
           ],
           answerLabel: 'Value after t years',
           exactAnswer: exact,
-          tolerance: 0.05,
+          tolerance: Math.max(0.05, Number((exact * 0.002).toFixed(2))),
         };
       }
       const start = randInt(4, 10) * 100;
       const ratePct = [10, 20, 25][randInt(0, 2)];
       const t = randInt(2, 3);
       const exact = Number((start * Math.pow(1 - ratePct / 100, t)).toFixed(2));
+      const roundNote = Number.isInteger(exact) ? '' : ' (round to 2 decimal places)';
       return {
         id: uid,
         skillId,
-        prompt: `An item worth ${start} decays by ${ratePct}% each year. Find its value after ${t} years.`,
+        prompt: `An item worth ${start} decays by ${ratePct}% each year. Find its value after ${t} years${roundNote}.`,
         formulaHint: 'y = A(1 − r)^t',
         steps: [
           `Write the decay factor: 1 − ${(ratePct / 100).toFixed(2)} = ${(1 - ratePct / 100).toFixed(2)}.`,
@@ -152,7 +167,7 @@ export function generateAlgebra2Problem(skillId: Algebra2SkillId): Algebra2Probl
         ],
         answerLabel: 'Value after t years',
         exactAnswer: exact,
-        tolerance: 0.05,
+        tolerance: Math.max(0.05, Number((exact * 0.002).toFixed(2))),
       };
     }
 
@@ -210,11 +225,11 @@ export function generateAlgebra2Problem(skillId: Algebra2SkillId): Algebra2Probl
         return {
           id: uid,
           skillId,
-          prompt: `For f(x) = { ${m1}x + ${b1} if x ≤ ${split}; ${m2}x ${b2 >= 0 ? `+ ${b2}` : `− ${Math.abs(b2)}`} if x > ${split} }, evaluate f(${x}).`,
+          prompt: `For f(x) = { ${fmtLineExpr(m1, b1)} if x ≤ ${split}; ${fmtLineExpr(m2, b2)} if x > ${split} }, evaluate f(${x}).`,
           formulaHint: 'Pick the branch whose interval contains x.',
           steps: [
             `Compare x = ${x} with the split at ${split}: since ${x} > ${split}, use the SECOND branch.`,
-            `Substitute x = ${x} into ${m2}x ${b2 >= 0 ? `+ ${b2}` : `− ${Math.abs(b2)}`}.`,
+            `Substitute x = ${x} into ${fmtLineExpr(m2, b2)}.`,
             `Simplify carefully.`,
           ],
           answerLabel: `f(${x})`,
@@ -253,10 +268,10 @@ export function generateAlgebra2Problem(skillId: Algebra2SkillId): Algebra2Probl
       return {
         id: uid,
         skillId,
-        prompt: `Solve the linear system: y = ${m1}x ${b1 >= 0 ? `+ ${b1}` : `− ${Math.abs(b1)}`} and y = ${m2}x ${b2 >= 0 ? `+ ${b2}` : `− ${Math.abs(b2)}`}. Enter the x-coordinate of the intersection.`,
+        prompt: `Solve the linear system: y = ${fmtLineExpr(m1, b1)} and y = ${fmtLineExpr(m2, b2)}. Enter the x-coordinate of the intersection.`,
         formulaHint: 'Set the two y-expressions equal and solve for x.',
         steps: [
-          `Set ${m1}x ${b1 >= 0 ? `+ ${b1}` : `− ${Math.abs(b1)}`} = ${m2}x ${b2 >= 0 ? `+ ${b2}` : `− ${Math.abs(b2)}`}.`,
+          `Set ${fmtLineExpr(m1, b1)} = ${fmtLineExpr(m2, b2)}.`,
           `Collect x-terms on one side: ${m1 - m2}x = ${b2 - b1}.`,
           `Divide both sides by ${m1 - m2}.`,
         ],

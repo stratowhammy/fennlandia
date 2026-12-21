@@ -380,16 +380,27 @@ export function gradeNumericAnswer(studentInput: string, expectedRaw: string): G
     return { isParseError: false, correct: false, feedback: 'Unable to check answer.' };
   }
 
-  const tol = 1e-3 * Math.max(1, Math.abs(expectedVal));
+  // Fair classroom rounding tolerance: ±0.01 minimum (or ±0.5% for larger magnitudes)
+  // so 2-decimal rounded answers (e.g., -1/16 -> -0.06, 1/12 -> 0.08, 32/3 -> 10.67) pass cleanly.
+  const tol = Math.max(0.01, 0.005 * Math.abs(expectedVal));
   if (Math.abs(studentVal - expectedVal) <= tol) {
     return { isParseError: false, correct: true, feedback: 'Correct! Great work.' };
   }
-  if (Math.abs(studentVal + expectedVal) <= tol && Math.abs(expectedVal) > 1e-6) {
+  if (Math.abs(studentVal + expectedVal) <= tol && Math.abs(expectedVal) > 0.02) {
     return {
       isParseError: false,
       correct: false,
       category: 'sign_flip',
       feedback: 'Very close—check your positive/negative sign carefully.',
+    };
+  }
+  const closeTol = Math.max(0.05, 0.02 * Math.abs(expectedVal));
+  if (Math.abs(expectedVal) > 0.02 && Math.abs(studentVal - expectedVal) <= closeTol) {
+    return {
+      isParseError: false,
+      correct: false,
+      category: 'rounding_close',
+      feedback: 'Very close! Try keeping at least 2 decimal places (or enter an exact fraction).',
     };
   }
   return {

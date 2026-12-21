@@ -131,12 +131,38 @@ function emptySkill(): ChapterSkillProgress {
 // ---------------------------------------------------------------------------
 // Deterministic Mulberry32 Problem Generators Covering All 82 Chapters
 // ---------------------------------------------------------------------------
+function fmtLinearTerm(coeff: number, variable = 'x'): string {
+  if (coeff === 0) return '';
+  const abs = Math.abs(coeff);
+  const mag = abs === 1 ? variable : `${abs}${variable}`;
+  return coeff > 0 ? ` + ${mag}` : ` − ${mag}`;
+}
+
+function fmtConstTerm(c: number): string {
+  if (c === 0) return '';
+  return c > 0 ? ` + ${c}` : ` − ${Math.abs(c)}`;
+}
+
+function shuffleChoices(rng: () => number, choices: string[]): string[] {
+  const arr = [...choices];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 function makeProblem(
   chapterId: string,
   problemIndex: number,
-  data: Omit<CalculusProblem, 'id' | 'chapterId'>
+  data: Omit<CalculusProblem, 'id' | 'chapterId'>,
+  rng?: () => number
 ): CalculusProblem {
-  return { id: `${chapterId}-p${problemIndex}`, chapterId, ...data };
+  const finalChoices =
+    data.inputType === 'multiple-choice' && data.choices && rng
+      ? shuffleChoices(rng, data.choices)
+      : data.choices;
+  return { id: `${chapterId}-p${problemIndex}`, chapterId, ...data, choices: finalChoices };
 }
 
 function gcd(a: number, b: number): number {
@@ -161,6 +187,19 @@ function fmtFrac(num: number, den: number): string {
 }
 
 export function generateChapterProblem(
+  chapterId: string,
+  accountNumber: string | undefined,
+  problemIndex: number
+): CalculusProblem {
+  const raw = generateChapterProblemUnshuffled(chapterId, accountNumber, problemIndex);
+  if (raw.inputType === 'multiple-choice' && raw.choices && raw.choices.length > 1) {
+    const shuffleRng = createSeededRng(accountNumber ?? 'guest', `${raw.chapterId}-MC`, problemIndex);
+    return { ...raw, choices: shuffleChoices(shuffleRng, raw.choices) };
+  }
+  return raw;
+}
+
+function generateChapterProblemUnshuffled(
   chapterId: string,
   accountNumber: string | undefined,
   problemIndex: number
@@ -232,12 +271,13 @@ export function generateChapterProblem(
       const c2 = randInt(rng, -4, 4);
       const c3 = randInt(rng, 1, 9);
       const ans = c1 * a * a + c2 * a + c3;
+      const poly = `${c1}x²${fmtLinearTerm(c2, 'x')}${fmtConstTerm(c3)}`;
       return makeProblem(ch.id, problemIndex, {
         inputType: 'number',
-        prompt: `Use direct substitution: lim (x→${a}) (${c1}x² + ${c2}x + ${c3})`,
+        prompt: `Use direct substitution: lim (x→${a}) (${poly})`,
         canonicalAnswer: String(ans),
         hints: ['Polynomials have no holes or breaks—plug in directly.', `Carefully compute (${a})² = ${a * a} first.`],
-        workedSolution: [`Substitute x = ${a}.`, `${c1}(${a * a}) + ${c2}(${a}) + ${c3} = ${ans}.`],
+        workedSolution: [`Substitute x = ${a}.`, `${c1}(${a * a})${fmtConstTerm(c2 * a)}${fmtConstTerm(c3)} = ${ans}.`],
       });
     }
     case 6: {
@@ -292,12 +332,13 @@ export function generateChapterProblem(
       const rightVal = same ? leftVal : leftVal + randInt(rng, 1, 4);
       const c1 = leftVal - a;
       const c2 = rightVal + a;
+      const leftExpr = `x${fmtConstTerm(c1)}`;
       return makeProblem(ch.id, problemIndex, {
         inputType: 'number',
-        prompt: `Let f(x) = x + ${c1} for x < ${a}, and f(x) = ${c2} − x for x ≥ ${a}. Find lim (x→${a}) f(x) (enter DNE if it does not exist).`,
+        prompt: `Let f(x) = ${leftExpr} for x < ${a}, and f(x) = ${c2} − x for x ≥ ${a}. Find lim (x→${a}) f(x) (enter DNE if it does not exist).`,
         canonicalAnswer: same ? String(leftVal) : 'DNE',
         hints: ['Check the left branch (x < a) and right branch (x > a) separately.', 'If the two sides give different values, enter DNE.'],
-        workedSolution: [`Left limit: ${a} + ${c1} = ${leftVal}.`, `Right limit: ${c2} − ${a} = ${rightVal}.`, same ? `Both agree at ${leftVal}.` : `They disagree, so enter DNE.`],
+        workedSolution: [`Left limit: ${a}${fmtConstTerm(c1)} = ${leftVal}.`, `Right limit: ${c2} − ${a} = ${rightVal}.`, same ? `Both agree at ${leftVal}.` : `They disagree, so enter DNE.`],
       });
     }
     case 11: {
@@ -440,14 +481,13 @@ export function generateChapterProblem(
     case 23: {
       const a = randInt(rng, 1, 4);
       const m = 2 * a;
-      const b = -a * a;
       return makeProblem(ch.id, problemIndex, {
         inputType: 'expression',
         variable: 'x',
         prompt: `Write the equation of the tangent line (in the form y = mx + b) to f(x) = x² at x = ${a}.`,
-        canonicalAnswer: `${m}*x + (${b})`,
+        canonicalAnswer: `${m}*x - ${a * a}`,
         hints: [`Point is (${a}, ${a * a}) and slope is f′(${a}) = ${m}.`, `Expand y − ${a * a} = ${m}(x − ${a}).`],
-        workedSolution: [`y = ${m}(x − ${a}) + ${a * a} = ${m}x ${b}.`],
+        workedSolution: [`y = ${m}(x − ${a}) + ${a * a} = ${m}x − ${a * a}.`],
       });
     }
     case 24:
@@ -713,7 +753,7 @@ export function generateChapterProblem(
       const est = k + dx / (2 * k);
       return makeProblem(ch.id, problemIndex, {
         inputType: 'number',
-        prompt: `Use linear approximation of f(x) = √x at a = ${a} to estimate √(${a + dx}).`,
+        prompt: `Use linear approximation of f(x) = √x at a = ${a} to estimate √(${a + dx}) (round to at least 2 decimal places).`,
         canonicalAnswer: est.toFixed(4),
         hints: [`f(${a}) = ${k} and f′(${a}) = 1/(2·${k}) = 1/${2 * k}.`, `L(x) = ${k} + (1/${2 * k})·${dx}.`],
         workedSolution: [`L(${a + dx}) = ${k} + ${(dx / (2 * k)).toFixed(4)} = ${est.toFixed(4)}.`],

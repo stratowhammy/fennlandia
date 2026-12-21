@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { apiAwardPoints, apiGetAppState, apiSaveAppState } from '../../api/client';
 import { MathFormula, MathText } from '../../components/MathText';
+import { safeEvaluateConstant } from '../calculus1-course/mathParser';
 import {
   ALGEBRA2_SKILLS,
   createInitialAlgebra2State,
@@ -85,13 +86,15 @@ export const Algebra2App: React.FC<Algebra2AppProps> = ({ onBack, onPointsUpdate
       return;
     }
     const cleaned = input.trim().replace(/,/g, '');
-    const parsed = Number(cleaned);
-    if (!cleaned || Number.isNaN(parsed)) {
-      setFeedback({ ok: false, msg: 'Enter a valid number (decimals allowed).' });
+    const parsed = safeEvaluateConstant(cleaned);
+    if (!cleaned || parsed === null) {
+      setFeedback({ ok: false, msg: 'Enter a valid number or fraction (for example: 3.5 or -3/4).' });
       return;
     }
 
-    const ok = Math.abs(parsed - problem.exactAnswer) <= problem.tolerance;
+    const diff = Math.abs(parsed - problem.exactAnswer);
+    const ok = diff <= problem.tolerance;
+    const closeRounding = !ok && diff <= Math.max(0.15, problem.tolerance * 3);
     const now = new Date().toISOString();
     const prevSkill = stats.skills[skillId];
     const nextStreak = ok ? stats.currentStreak + 1 : 0;
@@ -134,7 +137,9 @@ export const Algebra2App: React.FC<Algebra2AppProps> = ({ onBack, onPointsUpdate
     } else {
       setFeedback({
         ok: false,
-        msg: 'Not quite — check the steps or try a hint, then submit again!',
+        msg: closeRounding
+          ? 'Very close! Check your rounding (keep 2 decimal places) and try again.'
+          : 'Not quite — check the steps or try a hint, then submit again!',
       });
     }
   };
