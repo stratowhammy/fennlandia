@@ -18,6 +18,8 @@ import {
   type CurrencyCode,
   type UserRole,
 } from './db';
+import { asDbClient, type DbClient } from './dbAdapter';
+import { buildBackupExport } from './exports';
 import {
   AUCTION_DURATION_MS,
   AUTO_BID_INTERVAL_MS,
@@ -77,26 +79,25 @@ function parseAppList(raw: string): AppId[] {
   }
 }
 
-function resolveEnabledApps(db: DatabaseSync, user: UserRow): {
+async function resolveEnabledApps(db: DbClient, user: UserRow): Promise<{
   enabledApps: AppId[];
   classApps: AppId[];
   overrides: Record<string, boolean>;
-} {
+}> {
   if (user.role !== 'student') {
     return { enabledApps: [...ALL_APP_IDS], classApps: [...ALL_APP_IDS], overrides: {} };
   }
   let classApps: AppId[] = [...ALL_APP_IDS];
   if (user.class_id) {
-    const cls = db.prepare('SELECT enabled_apps_json FROM classes WHERE id = ?').get(user.class_id) as
-      | { enabled_apps_json: string }
-      | undefined;
+    const cls = await db.get<{ enabled_apps_json: string }>('SELECT enabled_apps_json FROM classes WHERE id = ?', user.class_id);
     if (cls) {
       classApps = parseAppList(cls.enabled_apps_json);
     }
   }
-  const overrideRows = db
-    .prepare('SELECT app_id, enabled FROM user_app_overrides WHERE account_number = ?')
-    .all(user.account_number) as Array<{ app_id: string; enabled: number }>;
+  const overrideRows = await db.all<{ app_id: string; enabled: number }>(
+    'SELECT app_id, enabled FROM user_app_overrides WHERE account_number = ?',
+    user.account_number
+  );
 
   const overrides: Record<string, boolean> = {};
   for (const row of overrideRows) {
@@ -113,14 +114,15 @@ function resolveEnabledApps(db: DatabaseSync, user: UserRow): {
   return { enabledApps, classApps, overrides };
 }
 
-function sanitizeUser(db: DatabaseSync, user: UserRow) {
-  const { enabledApps, classApps, overrides } = resolveEnabledApps(db, user);
+async function sanitizeUser(db: DbClient, user: UserRow) {
+  const { enabledApps, classApps, overrides } = await resolveEnabledApps(db, user);
   let className: string | null = null;
   let teacherAccountNumber: string | null = null;
   if (user.class_id) {
-    const cls = db
-      .prepare('SELECT name, teacher_account_number FROM classes WHERE id = ?')
-      .get(user.class_id) as { name: string; teacher_account_number: string } | undefined;
+    const cls = await db.get<{ name: string; teacher_account_number: string }>(
+      'SELECT name, teacher_account_number FROM classes WHERE id = ?',
+      user.class_id
+    );
     if (cls) {
       className = cls.name;
       teacherAccountNumber = cls.teacher_account_number;
@@ -133,8 +135,8 @@ function sanitizeUser(db: DatabaseSync, user: UserRow) {
     className,
     teacherAccountNumber,
     platformPoints: user.platform_points,
-    wallets: getWallets(db, user.account_number),
-    ecHoldings: ensureUserHoldings(db, user.account_number),
+    wallets: await getWallets(db, user.account_number),
+    ecHoldings: await ensureUserHoldings(db, user.account_number),
     enabledApps,
     classApps,
     appOverrides: overrides,
@@ -145,29 +147,29 @@ function sanitizeUser(db: DatabaseSync, user: UserRow) {
   };
 }
 
-export function createApp(db: DatabaseSync) {
+export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
+  const db = asDbClient(dbOrSqlite);
   const app = express();
   app.use(express.json({ limit: '2mb' }));
   const setRooms = createSetRoomManager(db);
 
-  const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
+  const requireAuth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
     const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : undefined;
     if (!token) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const session = db
-      .prepare('SELECT account_number, expires_at FROM sessions WHERE token = ?')
-      .get(token) as { account_number: string; expires_at: string } | undefined;
+    const session = await db.get<{ account_number: string; expires_at: string }>(
+      'SELECT account_number, expires_at FROM sessions WHERE token = ?',
+      token
+    );
     if (!session || new Date(session.expires_at).getTime() < Date.now()) {
-      if (session) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+      if (session) await db.run('DELETE FROM sessions WHERE token = ?', token);
       res.status(401).json({ error: 'Session expired. Please sign in again.' });
       return;
     }
-    const user = db
-      .prepare('SELECT * FROM users WHERE account_number = ?')
-      .get(session.account_number) as UserRow | undefined;
+    const user = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', session.account_number);
     if (!user) {
       res.status(401).json({ error: 'Account no longer exists.' });
       return;
@@ -192,13 +194,14 @@ export function createApp(db: DatabaseSync) {
     return user.role === 'teacher' && cls.teacher_account_number === user.account_number;
   }
 
-  function canManageStudent(user: UserRow, student: UserRow): boolean {
+  async function canManageStudent(user: UserRow, student: UserRow): Promise<boolean> {
     if (student.role !== 'student') return false;
     if (user.role === 'admin') return true;
     if (user.role !== 'teacher' || !student.class_id) return false;
-    const cls = db
-      .prepare('SELECT teacher_account_number FROM classes WHERE id = ?')
-      .get(student.class_id) as { teacher_account_number: string } | undefined;
+    const cls = await db.get<{ teacher_account_number: string }>(
+      'SELECT teacher_account_number FROM classes WHERE id = ?',
+      student.class_id
+    );
     return cls?.teacher_account_number === user.account_number;
   }
 
@@ -208,16 +211,14 @@ export function createApp(db: DatabaseSync) {
   });
 
   // ---- Auth ----
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const accountNumber = String(req.body?.accountNumber ?? '').trim().replace(/^#/, '').replace(/\s+/g, '');
     const password = String(req.body?.password ?? '').trim();
     if (!/^\d+$/.test(accountNumber)) {
       res.status(400).json({ error: 'Account number must contain digits only.' });
       return;
     }
-    const user = db
-      .prepare('SELECT * FROM users WHERE account_number = ?')
-      .get(accountNumber) as UserRow | undefined;
+    const user = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', accountNumber);
     if (!user || !verifyPassword(password, user.password_hash)) {
       res.status(401).json({ error: 'Invalid account number or password.' });
       return;
@@ -227,40 +228,42 @@ export function createApp(db: DatabaseSync) {
     const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const token = generateSessionToken();
 
-    db.prepare('INSERT INTO sessions (token, account_number, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
+    await db.run(
+      'INSERT INTO sessions (token, account_number, created_at, expires_at) VALUES (?, ?, ?, ?)',
       token,
       user.account_number,
       now,
       expires
     );
-    db.prepare('UPDATE users SET last_login_at = ?, login_count = login_count + 1 WHERE account_number = ?').run(
+    await db.run(
+      'UPDATE users SET last_login_at = ?, login_count = login_count + 1 WHERE account_number = ?',
       now,
       user.account_number
     );
-    const updated = db.prepare('SELECT * FROM users WHERE account_number = ?').get(user.account_number) as unknown as UserRow;
+    const updated = (await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', user.account_number))!;
 
     res.json({
       token,
-      user: sanitizeUser(db, updated),
+      user: await sanitizeUser(db, updated),
       apps: APP_CATALOG,
     });
   });
 
-  app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/logout', requireAuth, async (req: AuthedRequest, res) => {
     if (req.token) {
-      db.prepare('DELETE FROM sessions WHERE token = ?').run(req.token);
+      await db.run('DELETE FROM sessions WHERE token = ?', req.token);
     }
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
     res.json({
-      user: sanitizeUser(db, req.user!),
+      user: await sanitizeUser(db, req.user!),
       apps: APP_CATALOG,
     });
   });
 
-  app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.user!;
     const currentPassword = String(req.body?.currentPassword ?? '').trim();
     const newPassword = String(req.body?.newPassword ?? '').trim();
@@ -279,77 +282,82 @@ export function createApp(db: DatabaseSync) {
     }
 
     const now = new Date().toISOString();
-    // Account number is immutable; clear initial_password once user sets their own password
-    db.prepare(
-      'UPDATE users SET password_hash = ?, initial_password = NULL, password_changed_at = ? WHERE account_number = ?'
-    ).run(hashPassword(newPassword), now, user.account_number);
+    await db.run(
+      'UPDATE users SET password_hash = ?, initial_password = NULL, password_changed_at = ? WHERE account_number = ?',
+      hashPassword(newPassword),
+      now,
+      user.account_number
+    );
 
     res.json({ ok: true, passwordChangedAt: now });
   });
 
   // ---- Admin-Only Endpoints ----
-  app.get('/api/admin/overview', requireAuth, requireRole('admin'), (_req, res) => {
-    const teachers = (db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'teacher'").get() as { c: number }).c;
-    const students = (db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'student'").get() as { c: number }).c;
-    const classes = (db.prepare('SELECT COUNT(*) as c FROM classes').get() as { c: number }).c;
-    const totalPointsAwarded = (
-      db.prepare('SELECT COALESCE(SUM(delta_points), 0) as s FROM point_transactions WHERE delta_points > 0').get() as {
-        s: number;
-      }
-    ).s;
-    const totalRedemptions = (db.prepare('SELECT COUNT(*) as c FROM store_redemptions').get() as { c: number }).c;
+  app.get('/api/admin/overview', requireAuth, requireRole('admin'), async (_req, res) => {
+    const teachers = Number(((await db.get<{ c: number | string }>("SELECT COUNT(*) as c FROM users WHERE role = 'teacher'"))?.c) ?? 0);
+    const students = Number(((await db.get<{ c: number | string }>("SELECT COUNT(*) as c FROM users WHERE role = 'student'"))?.c) ?? 0);
+    const classes = Number(((await db.get<{ c: number | string }>('SELECT COUNT(*) as c FROM classes'))?.c) ?? 0);
+    const totalPointsAwarded = Number(
+      ((await db.get<{ s: number | string }>('SELECT COALESCE(SUM(delta_points), 0) as s FROM point_transactions WHERE delta_points > 0'))?.s) ?? 0
+    );
+    const totalRedemptions = Number(((await db.get<{ c: number | string }>('SELECT COUNT(*) as c FROM store_redemptions'))?.c) ?? 0);
     res.json({ teachers, students, classes, totalPointsAwarded, totalRedemptions });
   });
 
-  app.get('/api/admin/teachers', requireAuth, requireRole('admin'), (_req, res) => {
-    const rows = db
-      .prepare("SELECT * FROM users WHERE role = 'teacher' ORDER BY created_at DESC")
-      .all() as unknown as UserRow[];
-    const classCountStmt = db.prepare('SELECT COUNT(*) as c FROM classes WHERE teacher_account_number = ?');
-    const studentCountStmt = db.prepare(`
-      SELECT COUNT(*) as c FROM users u
-      JOIN classes c ON u.class_id = c.id
-      WHERE c.teacher_account_number = ? AND u.role = 'student'
-    `);
-    res.json({
-      teachers: rows.map((t) => ({
+  app.get('/api/admin/teachers', requireAuth, requireRole('admin'), async (_req, res) => {
+    const rows = await db.all<UserRow>("SELECT * FROM users WHERE role = 'teacher' ORDER BY created_at DESC");
+    const teachers = [];
+    for (const t of rows) {
+      const cc = await db.get<{ c: number | string }>(
+        'SELECT COUNT(*) as c FROM classes WHERE teacher_account_number = ?',
+        t.account_number
+      );
+      const sc = await db.get<{ c: number | string }>(
+        `SELECT COUNT(*) as c FROM users u
+         JOIN classes c ON u.class_id = c.id
+         WHERE c.teacher_account_number = ? AND u.role = 'student'`,
+        t.account_number
+      );
+      teachers.push({
         accountNumber: t.account_number,
         initialPassword: t.initial_password,
         passwordChanged: Boolean(t.password_changed_at),
-        classCount: (classCountStmt.get(t.account_number) as { c: number }).c,
-        studentCount: (studentCountStmt.get(t.account_number) as { c: number }).c,
+        classCount: Number(cc?.c ?? 0),
+        studentCount: Number(sc?.c ?? 0),
         createdAt: t.created_at,
         lastLoginAt: t.last_login_at,
         loginCount: t.login_count,
-      })),
-    });
+      });
+    }
+    res.json({ teachers });
   });
 
-  app.post('/api/admin/teachers', requireAuth, requireRole('admin'), (req: AuthedRequest, res) => {
+  app.post('/api/admin/teachers', requireAuth, requireRole('admin'), async (req: AuthedRequest, res) => {
     const count = Math.max(1, Math.min(25, Math.floor(Number(req.body?.count) || 1)));
     const prefix = String(req.body?.prefix ?? '8').replace(/\D/g, '').slice(0, 4);
     const created: Array<{ accountNumber: string; password: string; createdAt: string }> = [];
     const now = new Date().toISOString();
 
-    const insert = db.prepare(`
-      INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
-      VALUES (?, 'teacher', ?, ?, NULL, 0, ?, ?)
-    `);
-
     for (let i = 0; i < count; i++) {
-      const accountNumber = generateUniqueNumericAccount(db, { prefix, sequential: false });
+      const accountNumber = await generateUniqueNumericAccount(db, { prefix, sequential: false });
       const password = generateAlphanumericPassword(8);
-      insert.run(accountNumber, hashPassword(password), password, req.user!.account_number, now);
+      await db.run(
+        `INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
+         VALUES (?, 'teacher', ?, ?, NULL, 0, ?, ?)`,
+        accountNumber,
+        hashPassword(password),
+        password,
+        req.user!.account_number,
+        now
+      );
       created.push({ accountNumber, password, createdAt: now });
     }
 
     res.status(201).json({ created });
   });
 
-  app.get('/api/admin/teachers.csv', requireAuth, requireRole('admin'), (_req, res) => {
-    const rows = db
-      .prepare("SELECT * FROM users WHERE role = 'teacher' ORDER BY created_at DESC")
-      .all() as unknown as UserRow[];
+  app.get('/api/admin/teachers.csv', requireAuth, requireRole('admin'), async (_req, res) => {
+    const rows = await db.all<UserRow>("SELECT * FROM users WHERE role = 'teacher' ORDER BY created_at DESC");
     const header = 'account_number,role,initial_password,password_changed,created_at,offline_teacher_name';
     const lines = rows.map((t) =>
       [
@@ -366,46 +374,51 @@ export function createApp(db: DatabaseSync) {
     res.send([header, ...lines].join('\r\n'));
   });
 
-  app.get('/api/admin/point-rules', requireAuth, (_req, res) => {
-    const rules = db.prepare('SELECT * FROM point_rules ORDER BY app_id, rule_key').all();
+  app.get('/api/admin/point-rules', requireAuth, async (_req, res) => {
+    const rules = await db.all('SELECT * FROM point_rules ORDER BY app_id, rule_key');
     res.json({ rules });
   });
 
-  app.put('/api/admin/point-rules', requireAuth, requireRole('admin'), (req, res) => {
+  app.put('/api/admin/point-rules', requireAuth, requireRole('admin'), async (req, res) => {
     const rules = Array.isArray(req.body?.rules) ? req.body.rules : [];
-    const stmt = db.prepare('UPDATE point_rules SET points = ? WHERE rule_key = ?');
     for (const r of rules) {
       const key = String(r?.rule_key ?? '');
       const pts = Math.max(0, Math.min(10000, Math.floor(Number(r?.points) || 0)));
-      if (key) stmt.run(pts, key);
+      if (key) await db.run('UPDATE point_rules SET points = ? WHERE rule_key = ?', pts, key);
     }
-    const updated = db.prepare('SELECT * FROM point_rules ORDER BY app_id, rule_key').all();
+    const updated = await db.all('SELECT * FROM point_rules ORDER BY app_id, rule_key');
     res.json({ rules: updated });
   });
 
   // ---- Classes & Student Accounts (Teacher scoped to own classes; Admin sees all) ----
-  app.get('/api/classes', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.get('/api/classes', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const rows =
       req.user!.role === 'admin'
-        ? (db.prepare('SELECT * FROM classes ORDER BY created_at DESC').all() as unknown as ClassRow[])
-        : (db
-            .prepare('SELECT * FROM classes WHERE teacher_account_number = ? ORDER BY created_at DESC')
-            .all(req.user!.account_number) as unknown as ClassRow[]);
+        ? await db.all<ClassRow>('SELECT * FROM classes ORDER BY created_at DESC')
+        : await db.all<ClassRow>(
+            'SELECT * FROM classes WHERE teacher_account_number = ? ORDER BY created_at DESC',
+            req.user!.account_number
+          );
 
-    const countStmt = db.prepare("SELECT COUNT(*) as c FROM users WHERE class_id = ? AND role = 'student'");
-    res.json({
-      classes: rows.map((c) => ({
+    const classes = [];
+    for (const c of rows) {
+      const cnt = await db.get<{ c: number | string }>(
+        "SELECT COUNT(*) as c FROM users WHERE class_id = ? AND role = 'student'",
+        c.id
+      );
+      classes.push({
         id: c.id,
         name: c.name,
         teacherAccountNumber: c.teacher_account_number,
         enabledApps: parseAppList(c.enabled_apps_json),
-        studentCount: (countStmt.get(c.id) as { c: number }).c,
+        studentCount: Number(cnt?.c ?? 0),
         createdAt: c.created_at,
-      })),
-    });
+      });
+    }
+    res.json({ classes });
   });
 
-  app.post('/api/classes', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.post('/api/classes', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const name = String(req.body?.name ?? '').trim();
     if (!name) {
       res.status(400).json({ error: 'Class name is required.' });
@@ -419,22 +432,32 @@ export function createApp(db: DatabaseSync) {
 
     const now = new Date().toISOString();
     const classId = `cls-${crypto.randomBytes(6).toString('hex')}`;
-    db.prepare(`
-      INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(classId, name, req.user!.account_number, JSON.stringify(enabledApps), now);
+    await db.run(
+      `INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      classId,
+      name,
+      req.user!.account_number,
+      JSON.stringify(enabledApps),
+      now
+    );
 
     const createdAccounts: Array<{ accountNumber: string; password: string }> = [];
-    const insertUser = db.prepare(`
-      INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
-      VALUES (?, 'student', ?, ?, ?, 0, ?, ?)
-    `);
     const cursor = { value: prefix ? 1 : 100001 };
 
     for (let i = 0; i < classSize; i++) {
-      const accountNumber = generateUniqueNumericAccount(db, { prefix, sequential, cursor });
+      const accountNumber = await generateUniqueNumericAccount(db, { prefix, sequential, cursor });
       const password = generateAlphanumericPassword(8);
-      insertUser.run(accountNumber, hashPassword(password), password, classId, req.user!.account_number, now);
+      await db.run(
+        `INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
+         VALUES (?, 'student', ?, ?, ?, 0, ?, ?)`,
+        accountNumber,
+        hashPassword(password),
+        password,
+        classId,
+        req.user!.account_number,
+        now
+      );
       createdAccounts.push({ accountNumber, password });
     }
 
@@ -451,8 +474,8 @@ export function createApp(db: DatabaseSync) {
     });
   });
 
-  app.put('/api/classes/:classId/apps', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
-    const cls = db.prepare('SELECT * FROM classes WHERE id = ?').get(String(req.params.classId)) as ClassRow | undefined;
+  app.put('/api/classes/:classId/apps', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', String(req.params.classId));
     if (!cls) {
       res.status(404).json({ error: 'Class not found.' });
       return;
@@ -463,12 +486,12 @@ export function createApp(db: DatabaseSync) {
     }
     const rawApps = Array.isArray(req.body?.enabledApps) ? req.body.enabledApps : [];
     const enabledApps = rawApps.filter((id: string): id is AppId => (ALL_APP_IDS as readonly string[]).includes(id));
-    db.prepare('UPDATE classes SET enabled_apps_json = ? WHERE id = ?').run(JSON.stringify(enabledApps), cls.id);
+    await db.run('UPDATE classes SET enabled_apps_json = ? WHERE id = ?', JSON.stringify(enabledApps), cls.id);
     res.json({ ok: true, enabledApps });
   });
 
-  app.get('/api/classes/:classId/accounts', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
-    const cls = db.prepare('SELECT * FROM classes WHERE id = ?').get(String(req.params.classId)) as ClassRow | undefined;
+  app.get('/api/classes/:classId/accounts', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', String(req.params.classId));
     if (!cls) {
       res.status(404).json({ error: 'Class not found.' });
       return;
@@ -477,11 +500,96 @@ export function createApp(db: DatabaseSync) {
       res.status(403).json({ error: 'You do not manage this class.' });
       return;
     }
-    const users = db
-      .prepare("SELECT * FROM users WHERE class_id = ? AND role = 'student' ORDER BY account_number ASC")
-      .all(cls.id) as unknown as UserRow[];
+    const users = await db.all<UserRow>(
+      "SELECT * FROM users WHERE class_id = ? AND role = 'student' ORDER BY account_number ASC",
+      cls.id
+    );
 
-    const progStmt = db.prepare('SELECT app_id, state_json, updated_at FROM app_progress WHERE account_number = ?');
+    const accounts = [];
+    for (const u of users) {
+      const sanitized = await sanitizeUser(db, u);
+      const progRows = await db.all<{ app_id: string; state_json: string; updated_at: string }>(
+        'SELECT app_id, state_json, updated_at FROM app_progress WHERE account_number = ?',
+        u.account_number
+      );
+      const progressSummary: Record<string, unknown> = {};
+      for (const p of progRows) {
+        try {
+          const parsed = JSON.parse(p.state_json);
+          if (p.app_id === 'financial-algebra') {
+            progressSummary[p.app_id] = {
+              tier: parsed.currentTier ?? 1,
+              masteryPoints: parsed.masteryPoints ?? 0,
+              updatedAt: p.updated_at,
+            };
+          } else if (p.app_id === 'algebra2-practice') {
+            progressSummary[p.app_id] = {
+              totalSolved: parsed.totalSolved ?? 0,
+              totalAttempts: parsed.totalAttempts ?? 0,
+              updatedAt: p.updated_at,
+            };
+          } else if (p.app_id === 'game-24') {
+            progressSummary[p.app_id] = {
+              totalSolved: parsed.totalSolved ?? 0,
+              bestStreak: parsed.bestStreak ?? 0,
+              updatedAt: p.updated_at,
+            };
+          } else if (p.app_id === 'set-game') {
+            progressSummary[p.app_id] = {
+              soloSolved: parsed.soloSolved ?? 0,
+              bestStreak: parsed.bestStreak ?? 0,
+              updatedAt: p.updated_at,
+            };
+          } else if (p.app_id === 'crossroads-simulator') {
+            const cash = Number(parsed.cashChecking ?? 0) + Number(parsed.cashSavings ?? 0);
+            const inv =
+              Number(parsed.hsaBalance ?? 0) +
+              Number(parsed.retirement401k ?? 0) +
+              Number(parsed.investmentBrokerage ?? 0);
+            const debt =
+              Number(parsed.creditCardBalance ?? 0) +
+              Number(parsed.autoLoanBalance ?? 0) +
+              Number(parsed.studentLoanBalance ?? 0);
+            const netWorthCents = Math.round((cash + inv - debt) * 100);
+            const log = Array.isArray(parsed.decisionLog) ? parsed.decisionLog : [];
+            const completed = Array.isArray(parsed.completedChapters) ? parsed.completedChapters : [];
+            progressSummary[p.app_id] = {
+              completedChaptersCount: completed.length,
+              currentChapter: parsed.currentChapter ?? 1,
+              persona: parsed.persona ?? 'Alex',
+              netWorth: (netWorthCents / 100).toFixed(2),
+              creditScore: parsed.creditScore ?? 650,
+              cfpbScore: parsed.cfpbScore ?? 42,
+              totalDecisions: log.length,
+              optimalDecisions: log.filter((d: { isOptimal?: boolean }) => d?.isOptimal).length,
+              skillStats: parsed.skillStats ?? {},
+              recentDecisions: log.slice(-10).reverse(),
+              updatedAt: p.updated_at,
+            };
+          } else if (p.app_id === 'calculus1-course') {
+            const attempts = Number(parsed.totalAttempts ?? 0);
+            const solved = Number(parsed.totalSolved ?? 0);
+            progressSummary[p.app_id] = {
+              chaptersWatchedCount: Number(parsed.chaptersWatchedCount ?? 0),
+              chaptersMasteredCount: Number(parsed.chaptersMasteredCount ?? 0),
+              totalSolved: solved,
+              totalAttempts: attempts,
+              accuracyPct: attempts > 0 ? Math.round((solved / attempts) * 100) : 0,
+              bestStreak: Number(parsed.bestStreak ?? 0),
+              timeSpentSeconds: Number(parsed.timeSpentSeconds ?? 0),
+              updatedAt: p.updated_at,
+            };
+          }
+        } catch {
+          // Skip malformed JSON
+        }
+      }
+      accounts.push({
+        ...sanitized,
+        initialPassword: u.initial_password,
+        progressSummary,
+      });
+    }
 
     res.json({
       class: {
@@ -489,96 +597,12 @@ export function createApp(db: DatabaseSync) {
         name: cls.name,
         enabledApps: parseAppList(cls.enabled_apps_json),
       },
-      accounts: users.map((u) => {
-        const sanitized = sanitizeUser(db, u);
-        const progRows = progStmt.all(u.account_number) as Array<{
-          app_id: string;
-          state_json: string;
-          updated_at: string;
-        }>;
-        const progressSummary: Record<string, unknown> = {};
-        for (const p of progRows) {
-          try {
-            const parsed = JSON.parse(p.state_json);
-            if (p.app_id === 'financial-algebra') {
-              progressSummary[p.app_id] = {
-                tier: parsed.currentTier ?? 1,
-                masteryPoints: parsed.masteryPoints ?? 0,
-                updatedAt: p.updated_at,
-              };
-            } else if (p.app_id === 'algebra2-practice') {
-              progressSummary[p.app_id] = {
-                totalSolved: parsed.totalSolved ?? 0,
-                totalAttempts: parsed.totalAttempts ?? 0,
-                updatedAt: p.updated_at,
-              };
-            } else if (p.app_id === 'game-24') {
-              progressSummary[p.app_id] = {
-                totalSolved: parsed.totalSolved ?? 0,
-                bestStreak: parsed.bestStreak ?? 0,
-                updatedAt: p.updated_at,
-              };
-            } else if (p.app_id === 'set-game') {
-              progressSummary[p.app_id] = {
-                soloSolved: parsed.soloSolved ?? 0,
-                bestStreak: parsed.bestStreak ?? 0,
-                updatedAt: p.updated_at,
-              };
-            } else if (p.app_id === 'crossroads-simulator') {
-              const cash = Number(parsed.cashChecking ?? 0) + Number(parsed.cashSavings ?? 0);
-              const inv =
-                Number(parsed.hsaBalance ?? 0) +
-                Number(parsed.retirement401k ?? 0) +
-                Number(parsed.investmentBrokerage ?? 0);
-              const debt =
-                Number(parsed.creditCardBalance ?? 0) +
-                Number(parsed.autoLoanBalance ?? 0) +
-                Number(parsed.studentLoanBalance ?? 0);
-              const netWorthCents = Math.round((cash + inv - debt) * 100);
-              const log = Array.isArray(parsed.decisionLog) ? parsed.decisionLog : [];
-              const completed = Array.isArray(parsed.completedChapters) ? parsed.completedChapters : [];
-              progressSummary[p.app_id] = {
-                completedChaptersCount: completed.length,
-                currentChapter: parsed.currentChapter ?? 1,
-                persona: parsed.persona ?? 'Alex',
-                netWorth: (netWorthCents / 100).toFixed(2),
-                creditScore: parsed.creditScore ?? 650,
-                cfpbScore: parsed.cfpbScore ?? 42,
-                totalDecisions: log.length,
-                optimalDecisions: log.filter((d: { isOptimal?: boolean }) => d?.isOptimal).length,
-                skillStats: parsed.skillStats ?? {},
-                recentDecisions: log.slice(-10).reverse(),
-                updatedAt: p.updated_at,
-              };
-            } else if (p.app_id === 'calculus1-course') {
-              const attempts = Number(parsed.totalAttempts ?? 0);
-              const solved = Number(parsed.totalSolved ?? 0);
-              progressSummary[p.app_id] = {
-                chaptersWatchedCount: Number(parsed.chaptersWatchedCount ?? 0),
-                chaptersMasteredCount: Number(parsed.chaptersMasteredCount ?? 0),
-                totalSolved: solved,
-                totalAttempts: attempts,
-                accuracyPct: attempts > 0 ? Math.round((solved / attempts) * 100) : 0,
-                bestStreak: Number(parsed.bestStreak ?? 0),
-                timeSpentSeconds: Number(parsed.timeSpentSeconds ?? 0),
-                updatedAt: p.updated_at,
-              };
-            }
-          } catch {
-            // Skip malformed JSON
-          }
-        }
-        return {
-          ...sanitized,
-          initialPassword: u.initial_password,
-          progressSummary,
-        };
-      }),
+      accounts,
     });
   });
 
-  app.post('/api/classes/:classId/accounts', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
-    const cls = db.prepare('SELECT * FROM classes WHERE id = ?').get(String(req.params.classId)) as ClassRow | undefined;
+  app.post('/api/classes/:classId/accounts', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', String(req.params.classId));
     if (!cls) {
       res.status(404).json({ error: 'Class not found.' });
       return;
@@ -592,24 +616,29 @@ export function createApp(db: DatabaseSync) {
     const sequential = Boolean(req.body?.sequential);
     const now = new Date().toISOString();
 
-    const insertUser = db.prepare(`
-      INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
-      VALUES (?, 'student', ?, ?, ?, 0, ?, ?)
-    `);
     const cursor = { value: prefix ? 1 : 100001 };
     const createdAccounts: Array<{ accountNumber: string; password: string }> = [];
 
     for (let i = 0; i < count; i++) {
-      const accountNumber = generateUniqueNumericAccount(db, { prefix, sequential, cursor });
+      const accountNumber = await generateUniqueNumericAccount(db, { prefix, sequential, cursor });
       const password = generateAlphanumericPassword(8);
-      insertUser.run(accountNumber, hashPassword(password), password, cls.id, req.user!.account_number, now);
+      await db.run(
+        `INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
+         VALUES (?, 'student', ?, ?, ?, 0, ?, ?)`,
+        accountNumber,
+        hashPassword(password),
+        password,
+        cls.id,
+        req.user!.account_number,
+        now
+      );
       createdAccounts.push({ accountNumber, password });
     }
     res.status(201).json({ createdAccounts });
   });
 
-  app.get('/api/classes/:classId/accounts.csv', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
-    const cls = db.prepare('SELECT * FROM classes WHERE id = ?').get(String(req.params.classId)) as ClassRow | undefined;
+  app.get('/api/classes/:classId/accounts.csv', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', String(req.params.classId));
     if (!cls) {
       res.status(404).json({ error: 'Class not found.' });
       return;
@@ -618,9 +647,10 @@ export function createApp(db: DatabaseSync) {
       res.status(403).json({ error: 'You do not manage this class.' });
       return;
     }
-    const users = db
-      .prepare("SELECT * FROM users WHERE class_id = ? AND role = 'student' ORDER BY account_number ASC")
-      .all(cls.id) as unknown as UserRow[];
+    const users = await db.all<UserRow>(
+      "SELECT * FROM users WHERE class_id = ? AND role = 'student' ORDER BY account_number ASC",
+      cls.id
+    );
 
     const header = [
       'class_name',
@@ -637,7 +667,7 @@ export function createApp(db: DatabaseSync) {
         escapeCsvCell(u.initial_password ?? '(changed by student)'),
         u.password_changed_at ? 'yes' : 'no',
         escapeCsvCell(u.created_at),
-        '', // Blank column for offline teacher matching spreadsheet
+        '',
       ].join(',')
     );
     const safeName = cls.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32);
@@ -646,14 +676,14 @@ export function createApp(db: DatabaseSync) {
     res.send([header, ...lines].join('\r\n'));
   });
 
-  app.put('/api/accounts/:accountNumber/apps', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.put('/api/accounts/:accountNumber/apps', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const num = String(req.params.accountNumber);
     if (!isValidAccountNumber(num)) {
       res.status(400).json({ error: 'Invalid account number.' });
       return;
     }
-    const student = db.prepare('SELECT * FROM users WHERE account_number = ?').get(num) as UserRow | undefined;
-    if (!student || !canManageStudent(req.user!, student)) {
+    const student = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', num);
+    if (!student || !(await canManageStudent(req.user!, student))) {
       res.status(403).json({ error: 'Cannot manage this account.' });
       return;
     }
@@ -664,44 +694,50 @@ export function createApp(db: DatabaseSync) {
     }
     const enabled = req.body?.enabled;
     if (enabled === null || enabled === undefined) {
-      db.prepare('DELETE FROM user_app_overrides WHERE account_number = ? AND app_id = ?').run(num, appId);
+      await db.run('DELETE FROM user_app_overrides WHERE account_number = ? AND app_id = ?', num, appId);
     } else {
-      db.prepare(`
-        INSERT INTO user_app_overrides (account_number, app_id, enabled)
-        VALUES (?, ?, ?)
-        ON CONFLICT(account_number, app_id) DO UPDATE SET enabled = excluded.enabled
-      `).run(num, appId, enabled ? 1 : 0);
+      await db.run(
+        `INSERT INTO user_app_overrides (account_number, app_id, enabled)
+         VALUES (?, ?, ?)
+         ON CONFLICT(account_number, app_id) DO UPDATE SET enabled = excluded.enabled`,
+        num,
+        appId,
+        enabled ? 1 : 0
+      );
     }
-    const updated = db.prepare('SELECT * FROM users WHERE account_number = ?').get(num) as unknown as UserRow;
-    res.json({ user: sanitizeUser(db, updated) });
+    const updated = (await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', num))!;
+    res.json({ user: await sanitizeUser(db, updated) });
   });
 
-  app.post('/api/accounts/:accountNumber/reset-password', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.post('/api/accounts/:accountNumber/reset-password', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const num = String(req.params.accountNumber);
-    const student = db.prepare('SELECT * FROM users WHERE account_number = ?').get(num) as UserRow | undefined;
+    const student = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', num);
     if (!student) {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
-    if (req.user!.role !== 'admin' && !canManageStudent(req.user!, student)) {
+    if (req.user!.role !== 'admin' && !(await canManageStudent(req.user!, student))) {
       res.status(403).json({ error: 'Cannot reset this account password.' });
       return;
     }
     const newPassword = generateAlphanumericPassword(8);
-    db.prepare(
-      'UPDATE users SET password_hash = ?, initial_password = ?, password_changed_at = NULL WHERE account_number = ?'
-    ).run(hashPassword(newPassword), newPassword, num);
+    await db.run(
+      'UPDATE users SET password_hash = ?, initial_password = ?, password_changed_at = NULL WHERE account_number = ?',
+      hashPassword(newPassword),
+      newPassword,
+      num
+    );
     res.json({ accountNumber: num, newPassword });
   });
 
-  app.delete('/api/accounts/:accountNumber', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.delete('/api/accounts/:accountNumber', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const num = String(req.params.accountNumber);
-    const student = db.prepare('SELECT * FROM users WHERE account_number = ?').get(num) as UserRow | undefined;
+    const student = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', num);
     if (!student) {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
-    if (req.user!.role !== 'admin' && !canManageStudent(req.user!, student)) {
+    if (req.user!.role !== 'admin' && !(await canManageStudent(req.user!, student))) {
       res.status(403).json({ error: 'Cannot delete this account.' });
       return;
     }
@@ -709,20 +745,21 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: 'Cannot delete admin accounts.' });
       return;
     }
-    db.prepare('DELETE FROM users WHERE account_number = ?').run(num);
+    await db.run('DELETE FROM users WHERE account_number = ?', num);
     res.json({ ok: true });
   });
 
-  app.get('/api/accounts/:accountNumber/analytics', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.get('/api/accounts/:accountNumber/analytics', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const num = String(req.params.accountNumber);
-    const student = db.prepare('SELECT * FROM users WHERE account_number = ?').get(num) as UserRow | undefined;
-    if (!student || !canManageStudent(req.user!, student)) {
+    const student = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', num);
+    if (!student || !(await canManageStudent(req.user!, student))) {
       res.status(403).json({ error: 'Cannot view analytics for this account.' });
       return;
     }
-    const progRows = db
-      .prepare('SELECT app_id, state_json, updated_at FROM app_progress WHERE account_number = ?')
-      .all(num) as Array<{ app_id: string; state_json: string; updated_at: string }>;
+    const progRows = await db.all<{ app_id: string; state_json: string; updated_at: string }>(
+      'SELECT app_id, state_json, updated_at FROM app_progress WHERE account_number = ?',
+      num
+    );
     const apps: Record<string, { state: unknown; updatedAt: string }> = {};
     for (const p of progRows) {
       try {
@@ -731,15 +768,17 @@ export function createApp(db: DatabaseSync) {
         // Skip invalid JSON
       }
     }
-    const transactions = db
-      .prepare('SELECT * FROM point_transactions WHERE account_number = ? ORDER BY created_at DESC LIMIT 50')
-      .all(num);
-    const redemptions = db
-      .prepare('SELECT * FROM store_redemptions WHERE student_account_number = ? ORDER BY created_at DESC LIMIT 50')
-      .all(num);
+    const transactions = await db.all(
+      'SELECT * FROM point_transactions WHERE account_number = ? ORDER BY created_at DESC LIMIT 50',
+      num
+    );
+    const redemptions = await db.all(
+      'SELECT * FROM store_redemptions WHERE student_account_number = ? ORDER BY created_at DESC LIMIT 50',
+      num
+    );
 
     res.json({
-      user: sanitizeUser(db, student),
+      user: await sanitizeUser(db, student),
       apps,
       transactions,
       redemptions,
@@ -747,15 +786,17 @@ export function createApp(db: DatabaseSync) {
   });
 
   // ---- App Progress & Platform Points ----
-  app.get('/api/apps/:appId/state', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/apps/:appId/state', requireAuth, async (req: AuthedRequest, res) => {
     const appId = String(req.params.appId);
     if (!(ALL_APP_IDS as readonly string[]).includes(appId)) {
       res.status(400).json({ error: 'Unknown app.' });
       return;
     }
-    const row = db
-      .prepare('SELECT state_json, updated_at FROM app_progress WHERE account_number = ? AND app_id = ?')
-      .get(req.user!.account_number, appId) as { state_json: string; updated_at: string } | undefined;
+    const row = await db.get<{ state_json: string; updated_at: string }>(
+      'SELECT state_json, updated_at FROM app_progress WHERE account_number = ? AND app_id = ?',
+      req.user!.account_number,
+      appId
+    );
     if (!row) {
       res.json({ state: null, updatedAt: null });
       return;
@@ -763,14 +804,14 @@ export function createApp(db: DatabaseSync) {
     res.json({ state: JSON.parse(row.state_json), updatedAt: row.updated_at });
   });
 
-  app.put('/api/apps/:appId/state', requireAuth, (req: AuthedRequest, res) => {
+  app.put('/api/apps/:appId/state', requireAuth, async (req: AuthedRequest, res) => {
     const appId = String(req.params.appId);
     if (!(ALL_APP_IDS as readonly string[]).includes(appId)) {
       res.status(400).json({ error: 'Unknown app.' });
       return;
     }
     if (req.user!.role === 'student') {
-      const { enabledApps } = resolveEnabledApps(db, req.user!);
+      const { enabledApps } = await resolveEnabledApps(db, req.user!);
       if (!enabledApps.includes(appId as AppId)) {
         res.status(403).json({ error: 'This app is disabled for your account.' });
         return;
@@ -778,22 +819,28 @@ export function createApp(db: DatabaseSync) {
     }
     const now = new Date().toISOString();
     const stateJson = JSON.stringify(req.body?.state ?? {});
-    db.prepare(`
-      INSERT INTO app_progress (account_number, app_id, state_json, updated_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(account_number, app_id) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at
-    `).run(req.user!.account_number, appId, stateJson, now);
+    await db.run(
+      `INSERT INTO app_progress (account_number, app_id, state_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(account_number, app_id) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`,
+      req.user!.account_number,
+      appId,
+      stateJson,
+      now
+    );
     res.json({ ok: true, updatedAt: now });
   });
 
-  app.post('/api/apps/:appId/award', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/apps/:appId/award', requireAuth, async (req: AuthedRequest, res) => {
     const appId = String(req.params.appId);
     const ruleKey = String(req.body?.ruleKey ?? '');
     const reason = String(req.body?.reason ?? 'Task completed').slice(0, 160);
 
-    const rule = db
-      .prepare('SELECT * FROM point_rules WHERE rule_key = ? AND app_id = ?')
-      .get(ruleKey, appId) as { points: number; label: string } | undefined;
+    const rule = await db.get<{ points: number; label: string }>(
+      'SELECT * FROM point_rules WHERE rule_key = ? AND app_id = ?',
+      ruleKey,
+      appId
+    );
     if (!rule) {
       res.status(404).json({ error: 'Point rule not found for this app.' });
       return;
@@ -804,44 +851,55 @@ export function createApp(db: DatabaseSync) {
     const currency = CURRENCY_BY_APP[appId as AppId];
     const currencyCode: CurrencyCode = currency?.code ?? 'phi';
     if (rule.points > 0) {
-      db.prepare('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?').run(
+      await db.run(
+        'UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?',
         rule.points,
         req.user!.account_number
       );
-      creditWallet(db, req.user!.account_number, currencyCode, rule.points);
-      db.prepare(`
-        INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(txId, req.user!.account_number, appId, ruleKey, currencyCode, rule.points, reason, now);
+      await creditWallet(db, req.user!.account_number, currencyCode, rule.points);
+      await db.run(
+        `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        txId,
+        req.user!.account_number,
+        appId,
+        ruleKey,
+        currencyCode,
+        rule.points,
+        reason,
+        now
+      );
     }
 
-    const updated = db
-      .prepare('SELECT platform_points FROM users WHERE account_number = ?')
-      .get(req.user!.account_number) as { platform_points: number };
+    const updated = (await db.get<{ platform_points: number }>(
+      'SELECT platform_points FROM users WHERE account_number = ?',
+      req.user!.account_number
+    ))!;
     res.json({
       awarded: rule.points,
       currencyCode,
       currencySymbol: CURRENCY_BY_CODE[currencyCode].symbol,
-      wallets: getWallets(db, req.user!.account_number),
+      wallets: await getWallets(db, req.user!.account_number),
       platformPoints: updated.platform_points,
     });
   });
 
-  app.get('/api/points/history', requireAuth, (req: AuthedRequest, res) => {
-    const rows = db
-      .prepare('SELECT * FROM point_transactions WHERE account_number = ? ORDER BY created_at DESC LIMIT 50')
-      .all(req.user!.account_number);
+  app.get('/api/points/history', requireAuth, async (req: AuthedRequest, res) => {
+    const rows = await db.all(
+      'SELECT * FROM point_transactions WHERE account_number = ? ORDER BY created_at DESC LIMIT 50',
+      req.user!.account_number
+    );
     res.json({
       platformPoints: req.user!.platform_points,
-      wallets: getWallets(db, req.user!.account_number),
-      ecHoldings: ensureUserHoldings(db, req.user!.account_number),
+      wallets: await getWallets(db, req.user!.account_number),
+      ecHoldings: await ensureUserHoldings(db, req.user!.account_number),
       transactions: rows,
     });
   });
 
   // ---- Classroom Store ----
-  app.get('/api/store/items', requireAuth, (req: AuthedRequest, res) => {
-    tickAuctions(db);
+  app.get('/api/store/items', requireAuth, async (req: AuthedRequest, res) => {
+    await tickAuctions(db);
     const user = req.user!;
     let rows: unknown[] = [];
     if (user.role === 'student') {
@@ -849,27 +907,30 @@ export function createApp(db: DatabaseSync) {
         res.json({ items: [] });
         return;
       }
-      const cls = db
-        .prepare('SELECT teacher_account_number FROM classes WHERE id = ?')
-        .get(user.class_id) as { teacher_account_number: string } | undefined;
+      const cls = await db.get<{ teacher_account_number: string }>(
+        'SELECT teacher_account_number FROM classes WHERE id = ?',
+        user.class_id
+      );
       if (!cls) {
         res.json({ items: [] });
         return;
       }
-      rows = db
-        .prepare('SELECT * FROM store_items WHERE teacher_account_number = ? AND active = 1 ORDER BY cost_points ASC')
-        .all(cls.teacher_account_number);
+      rows = await db.all(
+        'SELECT * FROM store_items WHERE teacher_account_number = ? AND active = 1 ORDER BY cost_points ASC',
+        cls.teacher_account_number
+      );
     } else if (user.role === 'teacher') {
-      rows = db
-        .prepare('SELECT * FROM store_items WHERE teacher_account_number = ? ORDER BY created_at DESC')
-        .all(user.account_number);
+      rows = await db.all(
+        'SELECT * FROM store_items WHERE teacher_account_number = ? ORDER BY created_at DESC',
+        user.account_number
+      );
     } else {
-      rows = db.prepare('SELECT * FROM store_items ORDER BY created_at DESC').all();
+      rows = await db.all('SELECT * FROM store_items ORDER BY created_at DESC');
     }
     res.json({ items: rows });
   });
 
-  app.post('/api/store/items', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.post('/api/store/items', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const title = String(req.body?.title ?? '').trim().slice(0, 80);
     const description = String(req.body?.description ?? '').trim().slice(0, 240);
     const costPoints = Math.max(1, Math.min(100000, Math.floor(Number(req.body?.costPoints) || 0)));
@@ -881,18 +942,31 @@ export function createApp(db: DatabaseSync) {
     }
     const id = `item-${crypto.randomBytes(6).toString('hex')}`;
     const now = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO store_items (id, teacher_account_number, title, description, cost_points, stock, active, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-    `).run(id, req.user!.account_number, title, description, costPoints, stock, now);
-    const item = db.prepare('SELECT * FROM store_items WHERE id = ?').get(id);
+    await db.run(
+      `INSERT INTO store_items (id, teacher_account_number, title, description, cost_points, stock, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+      id,
+      req.user!.account_number,
+      title,
+      description,
+      costPoints,
+      stock,
+      now
+    );
+    const item = await db.get('SELECT * FROM store_items WHERE id = ?', id);
     res.status(201).json({ item });
   });
 
-  app.put('/api/store/items/:itemId', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
-    const item = db.prepare('SELECT * FROM store_items WHERE id = ?').get(String(req.params.itemId)) as
-      | { id: string; teacher_account_number: string; title: string; description: string; cost_points: number; stock: number | null; active: number }
-      | undefined;
+  app.put('/api/store/items/:itemId', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const item = await db.get<{
+      id: string;
+      teacher_account_number: string;
+      title: string;
+      description: string;
+      cost_points: number;
+      stock: number | null;
+      active: number;
+    }>('SELECT * FROM store_items WHERE id = ?', String(req.params.itemId));
     if (!item) {
       res.status(404).json({ error: 'Store item not found.' });
       return;
@@ -912,7 +986,8 @@ export function createApp(db: DatabaseSync) {
           ? null
           : Math.max(0, Math.floor(Number(req.body.stock)));
 
-    db.prepare('UPDATE store_items SET title = ?, description = ?, cost_points = ?, stock = ?, active = ? WHERE id = ?').run(
+    await db.run(
+      'UPDATE store_items SET title = ?, description = ?, cost_points = ?, stock = ?, active = ? WHERE id = ?',
       title,
       description,
       costPoints,
@@ -920,13 +995,14 @@ export function createApp(db: DatabaseSync) {
       active,
       item.id
     );
-    res.json({ item: db.prepare('SELECT * FROM store_items WHERE id = ?').get(item.id) });
+    res.json({ item: await db.get('SELECT * FROM store_items WHERE id = ?', item.id) });
   });
 
-  app.delete('/api/store/items/:itemId', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
-    const item = db.prepare('SELECT * FROM store_items WHERE id = ?').get(String(req.params.itemId)) as
-      | { id: string; teacher_account_number: string }
-      | undefined;
+  app.delete('/api/store/items/:itemId', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const item = await db.get<{ id: string; teacher_account_number: string }>(
+      'SELECT * FROM store_items WHERE id = ?',
+      String(req.params.itemId)
+    );
     if (!item) {
       res.status(404).json({ error: 'Store item not found.' });
       return;
@@ -935,25 +1011,28 @@ export function createApp(db: DatabaseSync) {
       res.status(403).json({ error: 'You do not own this store item.' });
       return;
     }
-    db.prepare('DELETE FROM store_items WHERE id = ?').run(item.id);
+    await db.run('DELETE FROM store_items WHERE id = ?', item.id);
     res.json({ ok: true });
   });
 
-  app.post('/api/store/redeem/:itemId', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
-    tickAuctions(db);
+  app.post('/api/store/redeem/:itemId', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
+    await tickAuctions(db);
     const student = req.user!;
-    const item = db.prepare('SELECT * FROM store_items WHERE id = ? AND active = 1').get(String(req.params.itemId)) as
-      | { id: string; teacher_account_number: string; title: string; cost_points: number; stock: number | null; ec_type?: EcType | null; auction_cycle_id?: string | null }
-      | undefined;
+    const item = await db.get<{
+      id: string;
+      teacher_account_number: string;
+      title: string;
+      cost_points: number;
+      stock: number | null;
+      ec_type?: EcType | null;
+      auction_cycle_id?: string | null;
+    }>('SELECT * FROM store_items WHERE id = ? AND active = 1', String(req.params.itemId));
     if (!item) {
       res.status(404).json({ error: 'Store item not available.' });
       return;
     }
-    // Verify student belongs to this teacher's class
     const cls = student.class_id
-      ? (db.prepare('SELECT teacher_account_number FROM classes WHERE id = ?').get(student.class_id) as
-          | { teacher_account_number: string }
-          | undefined)
+      ? await db.get<{ teacher_account_number: string }>('SELECT teacher_account_number FROM classes WHERE id = ?', student.class_id)
       : undefined;
     if (!cls || cls.teacher_account_number !== item.teacher_account_number) {
       res.status(403).json({ error: 'This item belongs to another teacher’s store.' });
@@ -965,18 +1044,19 @@ export function createApp(db: DatabaseSync) {
       return;
     }
 
-    // Enforce 2-point per-cycle store purchase cap & overall EC cap on auction-cycle EC items
     if (item.ec_type && item.auction_cycle_id) {
-      const cycleRow = db
-        .prepare('SELECT quantity_bought FROM ec_store_cycle_purchases WHERE auction_cycle_id = ? AND account_number = ?')
-        .get(item.auction_cycle_id, student.account_number) as { quantity_bought: number } | undefined;
+      const cycleRow = await db.get<{ quantity_bought: number }>(
+        'SELECT quantity_bought FROM ec_store_cycle_purchases WHERE auction_cycle_id = ? AND account_number = ?',
+        item.auction_cycle_id,
+        student.account_number
+      );
       if ((cycleRow?.quantity_bought ?? 0) >= STORE_MAX_PER_CYCLE) {
         res.status(400).json({
           error: `Limit reached: you can buy at most ${STORE_MAX_PER_CYCLE} extra credit points from the store per auction cycle.`,
         });
         return;
       }
-      const holdings = ensureUserHoldings(db, student.account_number);
+      const holdings = await ensureUserHoldings(db, student.account_number);
       const purchased = item.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
       const cap = item.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
       if (purchased + 1 > cap) {
@@ -992,23 +1072,26 @@ export function createApp(db: DatabaseSync) {
 
     if (useWalletCurrency) {
       paidCurrency = rawCurrency as CurrencyCode;
-      const rates = getCurrencyRates(db);
-      // Base store prices are denominated in Phi (φ); convert into chosen currency via live Formative EC pair rate
+      const rates = await getCurrencyRates(db);
       paidAmount = convertCurrency(rates, item.cost_points, 'phi', paidCurrency);
-      const deb = debitWallet(db, student.account_number, paidCurrency, paidAmount);
+      const deb = await debitWallet(db, student.account_number, paidCurrency, paidAmount);
       if (!deb.ok) {
         res.status(400).json({ error: deb.error });
         return;
       }
-      db.prepare('UPDATE users SET platform_points = MAX(0, platform_points - ?) WHERE account_number = ?').run(
+      await db.run(
+        'UPDATE users SET platform_points = CASE WHEN platform_points - ? < 0 THEN 0 ELSE platform_points - ? END WHERE account_number = ?',
+        item.cost_points,
         item.cost_points,
         student.account_number
       );
     } else {
-      // Legacy fallback: atomic deduction from combined platform_points
-      const deduct = db
-        .prepare('UPDATE users SET platform_points = platform_points - ? WHERE account_number = ? AND platform_points >= ?')
-        .run(item.cost_points, student.account_number, item.cost_points);
+      const deduct = await db.run(
+        'UPDATE users SET platform_points = platform_points - ? WHERE account_number = ? AND platform_points >= ?',
+        item.cost_points,
+        student.account_number,
+        item.cost_points
+      );
       if (deduct.changes === 0) {
         res.status(400).json({ error: 'Not enough points for this reward.' });
         return;
@@ -1016,7 +1099,7 @@ export function createApp(db: DatabaseSync) {
     }
 
     if (item.stock !== null) {
-      db.prepare('UPDATE store_items SET stock = stock - 1 WHERE id = ? AND stock > 0').run(item.id);
+      await db.run('UPDATE store_items SET stock = stock - 1 WHERE id = ? AND stock > 0', item.id);
     }
 
     const now = new Date().toISOString();
@@ -1025,79 +1108,101 @@ export function createApp(db: DatabaseSync) {
     const initialStatus = isEcItem ? 'fulfilled' : 'pending';
 
     if (item.ec_type && item.auction_cycle_id) {
-      db.prepare(`
-        INSERT INTO ec_store_cycle_purchases (auction_cycle_id, account_number, quantity_bought)
-        VALUES (?, ?, 1)
-        ON CONFLICT(auction_cycle_id, account_number)
-        DO UPDATE SET quantity_bought = quantity_bought + 1
-      `).run(item.auction_cycle_id, student.account_number);
+      await db.run(
+        `INSERT INTO ec_store_cycle_purchases (auction_cycle_id, account_number, quantity_bought)
+         VALUES (?, ?, 1)
+         ON CONFLICT(auction_cycle_id, account_number)
+         DO UPDATE SET quantity_bought = ec_store_cycle_purchases.quantity_bought + 1`,
+        item.auction_cycle_id,
+        student.account_number
+      );
       if (item.ec_type === 'formative') {
-        db.prepare(
-          'UPDATE user_ec_holdings SET formative_held = formative_held + 1, formative_purchased = formative_purchased + 1 WHERE account_number = ?'
-        ).run(student.account_number);
+        await db.run(
+          'UPDATE user_ec_holdings SET formative_held = formative_held + 1, formative_purchased = formative_purchased + 1 WHERE account_number = ?',
+          student.account_number
+        );
       } else {
-        db.prepare(
-          'UPDATE user_ec_holdings SET summative_held = summative_held + 1, summative_purchased = summative_purchased + 1 WHERE account_number = ?'
-        ).run(student.account_number);
+        await db.run(
+          'UPDATE user_ec_holdings SET summative_held = summative_held + 1, summative_purchased = summative_purchased + 1 WHERE account_number = ?',
+          student.account_number
+        );
       }
     }
 
-    db.prepare(`
-      INSERT INTO store_redemptions (id, item_id, item_title, cost_points, currency_code, paid_amount, student_account_number, teacher_account_number, status, created_at, resolved_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(redemptionId, item.id, item.title, item.cost_points, paidCurrency, paidAmount, student.account_number, item.teacher_account_number, initialStatus, now, isEcItem ? now : null);
+    await db.run(
+      `INSERT INTO store_redemptions (id, item_id, item_title, cost_points, currency_code, paid_amount, student_account_number, teacher_account_number, status, created_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      redemptionId,
+      item.id,
+      item.title,
+      item.cost_points,
+      paidCurrency,
+      paidAmount,
+      student.account_number,
+      item.teacher_account_number,
+      initialStatus,
+      now,
+      isEcItem ? now : null
+    );
 
     const sym = CURRENCY_BY_CODE[paidCurrency].symbol;
-    db.prepare(`
-      INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-      VALUES (?, ?, 'store', NULL, ?, ?, ?, ?)
-    `).run(`pt-${crypto.randomBytes(6).toString('hex')}`, student.account_number, paidCurrency, -paidAmount, `Redeemed: ${item.title} (${sym}${paidAmount})`, now);
+    await db.run(
+      `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+       VALUES (?, ?, 'store', NULL, ?, ?, ?, ?)`,
+      `pt-${crypto.randomBytes(6).toString('hex')}`,
+      student.account_number,
+      paidCurrency,
+      -paidAmount,
+      `Redeemed: ${item.title} (${sym}${paidAmount})`,
+      now
+    );
 
-    const updatedUser = db
-      .prepare('SELECT platform_points FROM users WHERE account_number = ?')
-      .get(student.account_number) as { platform_points: number };
-    const redemption = db.prepare('SELECT * FROM store_redemptions WHERE id = ?').get(redemptionId);
+    const updatedUser = (await db.get<{ platform_points: number }>(
+      'SELECT platform_points FROM users WHERE account_number = ?',
+      student.account_number
+    ))!;
+    const redemption = await db.get('SELECT * FROM store_redemptions WHERE id = ?', redemptionId);
     res.status(201).json({
       redemption,
       platformPoints: updatedUser.platform_points,
-      wallets: getWallets(db, student.account_number),
+      wallets: await getWallets(db, student.account_number),
     });
   });
 
-  app.get('/api/store/redemptions', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/store/redemptions', requireAuth, async (req: AuthedRequest, res) => {
     const user = req.user!;
     let rows: unknown[] = [];
     if (user.role === 'student') {
-      rows = db
-        .prepare('SELECT * FROM store_redemptions WHERE student_account_number = ? ORDER BY created_at DESC')
-        .all(user.account_number);
+      rows = await db.all(
+        'SELECT * FROM store_redemptions WHERE student_account_number = ? ORDER BY created_at DESC',
+        user.account_number
+      );
     } else if (user.role === 'teacher') {
-      rows = db
-        .prepare('SELECT * FROM store_redemptions WHERE teacher_account_number = ? ORDER BY created_at DESC')
-        .all(user.account_number);
+      rows = await db.all(
+        'SELECT * FROM store_redemptions WHERE teacher_account_number = ? ORDER BY created_at DESC',
+        user.account_number
+      );
     } else {
-      rows = db.prepare('SELECT * FROM store_redemptions ORDER BY created_at DESC').all();
+      rows = await db.all('SELECT * FROM store_redemptions ORDER BY created_at DESC');
     }
     res.json({ redemptions: rows });
   });
 
-  app.put('/api/store/redemptions/:redemptionId', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.put('/api/store/redemptions/:redemptionId', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const status = String(req.body?.status ?? '');
     if (status !== 'fulfilled' && status !== 'cancelled') {
       res.status(400).json({ error: 'Status must be fulfilled or cancelled.' });
       return;
     }
-    const rdm = db.prepare('SELECT * FROM store_redemptions WHERE id = ?').get(String(req.params.redemptionId)) as
-      | {
-          id: string;
-          item_id: string;
-          item_title: string;
-          cost_points: number;
-          student_account_number: string;
-          teacher_account_number: string;
-          status: string;
-        }
-      | undefined;
+    const rdm = await db.get<{
+      id: string;
+      item_id: string;
+      item_title: string;
+      cost_points: number;
+      student_account_number: string;
+      teacher_account_number: string;
+      status: string;
+    }>('SELECT * FROM store_redemptions WHERE id = ?', String(req.params.redemptionId));
     if (!rdm) {
       res.status(404).json({ error: 'Redemption not found.' });
       return;
@@ -1112,25 +1217,25 @@ export function createApp(db: DatabaseSync) {
     }
 
     const now = new Date().toISOString();
-    db.prepare('UPDATE store_redemptions SET status = ?, resolved_at = ? WHERE id = ?').run(status, now, rdm.id);
+    await db.run('UPDATE store_redemptions SET status = ?, resolved_at = ? WHERE id = ?', status, now, rdm.id);
 
     if (status === 'cancelled') {
-      // Refund Platform Points, wallet currency (if paid via currency), and restore stock
-      db.prepare('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?').run(
+      await db.run(
+        'UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?',
         rdm.cost_points,
         rdm.student_account_number
       );
-      const rdmFull = db
-        .prepare('SELECT currency_code, paid_amount FROM store_redemptions WHERE id = ?')
-        .get(rdm.id) as { currency_code?: string; paid_amount?: number };
+      const rdmFull = await db.get<{ currency_code?: string; paid_amount?: number }>(
+        'SELECT currency_code, paid_amount FROM store_redemptions WHERE id = ?',
+        rdm.id
+      );
       if (rdmFull?.currency_code && isValidCurrencyCode(rdmFull.currency_code) && (rdmFull.paid_amount ?? 0) > 0) {
-        creditWallet(db, rdm.student_account_number, rdmFull.currency_code, rdmFull.paid_amount!);
+        await creditWallet(db, rdm.student_account_number, rdmFull.currency_code, rdmFull.paid_amount!);
       }
-      db.prepare('UPDATE store_items SET stock = stock + 1 WHERE id = ? AND stock IS NOT NULL').run(rdm.item_id);
-      db.prepare(`
-        INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-        VALUES (?, ?, 'store', NULL, ?, ?, ?, ?)
-      `).run(
+      await db.run('UPDATE store_items SET stock = stock + 1 WHERE id = ? AND stock IS NOT NULL', rdm.item_id);
+      await db.run(
+        `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+         VALUES (?, ?, 'store', NULL, ?, ?, ?, ?)`,
         `pt-${crypto.randomBytes(6).toString('hex')}`,
         rdm.student_account_number,
         rdmFull?.currency_code ?? 'phi',
@@ -1140,43 +1245,44 @@ export function createApp(db: DatabaseSync) {
       );
     }
 
-    res.json({ redemption: db.prepare('SELECT * FROM store_redemptions WHERE id = ?').get(rdm.id) });
+    res.json({ redemption: await db.get('SELECT * FROM store_redemptions WHERE id = ?', rdm.id) });
   });
 
   // ---- Multi-Currency Extra Credit Market & Auctions ----
-  app.get('/api/market/overview', requireAuth, (req: AuthedRequest, res) => {
-    tickAuctions(db);
+  app.get('/api/market/overview', requireAuth, async (req: AuthedRequest, res) => {
+    await tickAuctions(db);
     const user = req.user!;
-    const { rates, ecMarket } = getEcMarketPrices(db);
-    const wallets = getWallets(db, user.account_number);
-    const holdings = ensureUserHoldings(db, user.account_number);
+    const { rates, ecMarket } = await getEcMarketPrices(db);
+    const wallets = await getWallets(db, user.account_number);
+    const holdings = await ensureUserHoldings(db, user.account_number);
 
     let auctions: unknown[] = [];
     if (user.role === 'student' && user.class_id) {
-      const cls = db
-        .prepare('SELECT teacher_account_number FROM classes WHERE id = ?')
-        .get(user.class_id) as { teacher_account_number: string } | undefined;
+      const cls = await db.get<{ teacher_account_number: string }>(
+        'SELECT teacher_account_number FROM classes WHERE id = ?',
+        user.class_id
+      );
       if (cls) {
-        auctions = db
-          .prepare('SELECT * FROM ec_auctions WHERE teacher_account_number = ? ORDER BY created_at DESC LIMIT 30')
-          .all(cls.teacher_account_number);
+        auctions = await db.all(
+          'SELECT * FROM ec_auctions WHERE teacher_account_number = ? ORDER BY created_at DESC LIMIT 30',
+          cls.teacher_account_number
+        );
       }
     } else if (user.role === 'teacher') {
-      auctions = db
-        .prepare('SELECT * FROM ec_auctions WHERE teacher_account_number = ? ORDER BY created_at DESC LIMIT 30')
-        .all(user.account_number);
+      auctions = await db.all(
+        'SELECT * FROM ec_auctions WHERE teacher_account_number = ? ORDER BY created_at DESC LIMIT 30',
+        user.account_number
+      );
     } else {
-      auctions = db.prepare('SELECT * FROM ec_auctions ORDER BY created_at DESC LIMIT 50').all();
+      auctions = await db.all('SELECT * FROM ec_auctions ORDER BY created_at DESC LIMIT 50');
     }
 
-    const allotments = db
-      .prepare('SELECT * FROM ec_auction_allotments WHERE account_number = ? ORDER BY created_at DESC LIMIT 20')
-      .all(user.account_number);
+    const allotments = await db.all(
+      'SELECT * FROM ec_auction_allotments WHERE account_number = ? ORDER BY created_at DESC LIMIT 20',
+      user.account_number
+    );
 
-    const priceHistory = db
-      .prepare('SELECT * FROM ec_price_history ORDER BY created_at DESC LIMIT 40')
-      .all()
-      .reverse();
+    const priceHistory = (await db.all('SELECT * FROM ec_price_history ORDER BY created_at DESC LIMIT 40')).reverse();
 
     res.json({
       rates,
@@ -1190,7 +1296,7 @@ export function createApp(db: DatabaseSync) {
     });
   });
 
-  app.post('/api/market/exchange', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/market/exchange', requireAuth, async (req: AuthedRequest, res) => {
     const fromCode = String(req.body?.fromCurrency ?? '');
     const toCode = String(req.body?.toCurrency ?? '');
     const amount = Number(req.body?.amount);
@@ -1198,7 +1304,7 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: 'Invalid currency selected.' });
       return;
     }
-    const result = exchangeCurrency(db, req.user!.account_number, fromCode, toCode, amount);
+    const result = await exchangeCurrency(db, req.user!.account_number, fromCode, toCode, amount);
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
@@ -1206,22 +1312,26 @@ export function createApp(db: DatabaseSync) {
     res.json(result);
   });
 
-  app.post('/api/market/auctions', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.post('/api/market/auctions', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const ecType: EcType = req.body?.ecType === 'summative' ? 'summative' : 'formative';
     const id = `auc-${crypto.randomBytes(5).toString('hex')}`;
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const endsAt = new Date(nowMs + AUCTION_DURATION_MS).toISOString();
-    // 12 extra credit points opened per auction (1st: up to 5, 2nd: up to 4, 3rd: up to 3)
-    db.prepare(`
-      INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at, ends_at)
-      VALUES (?, ?, ?, 12, 'open', ?, ?)
-    `).run(id, req.user!.account_number, ecType, now, endsAt);
-    res.status(201).json({ auction: db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(id) });
+    await db.run(
+      `INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at, ends_at)
+       VALUES (?, ?, ?, 12, 'open', ?, ?)`,
+      id,
+      req.user!.account_number,
+      ecType,
+      now,
+      endsAt
+    );
+    res.status(201).json({ auction: await db.get('SELECT * FROM ec_auctions WHERE id = ?', id) });
   });
 
-  app.post('/api/market/auctions/:id/bid', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
-    tickAuctions(db);
+  app.post('/api/market/auctions/:id/bid', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
+    await tickAuctions(db);
     const auctionId = String(req.params.id);
     const currencyCode = String(req.body?.currencyCode ?? '');
     const amount = Math.round(Number(req.body?.amount) * 100) / 100;
@@ -1231,23 +1341,21 @@ export function createApp(db: DatabaseSync) {
       return;
     }
 
-    const auction = db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(auctionId) as
-      | {
-          id: string;
-          teacher_account_number: string;
-          ec_type: EcType;
-          quantity: number;
-          status: string;
-          highest_bid_formative_eq: number | null;
-        }
-      | undefined;
+    const auction = await db.get<{
+      id: string;
+      teacher_account_number: string;
+      ec_type: EcType;
+      quantity: number;
+      status: string;
+      highest_bid_formative_eq: number | null;
+    }>('SELECT * FROM ec_auctions WHERE id = ?', auctionId);
     if (!auction || auction.status !== 'open') {
       res.status(404).json({ error: 'Auction is not open for bidding.' });
       return;
     }
 
     // Check student extra credit purchase limit (cap) for mandatory 1 point
-    const holdings = ensureUserHoldings(db, req.user!.account_number);
+    const holdings = await ensureUserHoldings(db, req.user!.account_number);
     const purchased = auction.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
     const cap = auction.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
     if (purchased + 1 > cap) {
@@ -1256,14 +1364,14 @@ export function createApp(db: DatabaseSync) {
     }
 
     // No player may bid higher than they have in their account
-    const wallets = getWallets(db, req.user!.account_number);
+    const wallets = await getWallets(db, req.user!.account_number);
     if (wallets[currencyCode] + 0.0001 < amount) {
       const sym = CURRENCY_BY_CODE[currencyCode].symbol;
       res.status(400).json({ error: `You cannot bid higher than your ${CURRENCY_BY_CODE[currencyCode].name} (${sym}) balance.` });
       return;
     }
 
-    const rates = getCurrencyRates(db);
+    const rates = await getCurrencyRates(db);
     const formativeEq = toFormativeEquivalent(rates, amount, currencyCode);
     const currentHigh = auction.highest_bid_formative_eq ?? 0;
     if (formativeEq <= currentHigh) {
@@ -1277,29 +1385,42 @@ export function createApp(db: DatabaseSync) {
     const now = new Date(nowMs).toISOString();
     const nextAutoBidAt = new Date(nowMs + AUTO_BID_INTERVAL_MS).toISOString();
 
-    db.prepare(`
-      INSERT INTO ec_bids (id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-    `).run(`bid-${crypto.randomBytes(5).toString('hex')}`, auctionId, req.user!.account_number, currencyCode, amount, formativeEq, now);
+    await db.run(
+      `INSERT INTO ec_bids (id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+      `bid-${crypto.randomBytes(5).toString('hex')}`,
+      auctionId,
+      req.user!.account_number,
+      currencyCode,
+      amount,
+      formativeEq,
+      now
+    );
 
-    // Reset 30-second auto-bid timer after every bid
-    db.prepare(`
-      UPDATE ec_auctions
-      SET highest_bid_currency = ?, highest_bid_amount = ?, highest_bid_formative_eq = ?, highest_bidder = ?, next_auto_bid_at = ?
-      WHERE id = ?
-    `).run(currencyCode, amount, formativeEq, req.user!.account_number, nextAutoBidAt, auctionId);
+    await db.run(
+      `UPDATE ec_auctions
+       SET highest_bid_currency = ?, highest_bid_amount = ?, highest_bid_formative_eq = ?, highest_bidder = ?, next_auto_bid_at = ?
+       WHERE id = ?`,
+      currencyCode,
+      amount,
+      formativeEq,
+      req.user!.account_number,
+      nextAutoBidAt,
+      auctionId
+    );
 
     res.status(201).json({
-      auction: db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(auctionId),
+      auction: await db.get('SELECT * FROM ec_auctions WHERE id = ?', auctionId),
     });
   });
 
-  app.post('/api/market/auctions/:id/settle', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
-    tickAuctions(db);
+  app.post('/api/market/auctions/:id/settle', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    await tickAuctions(db);
     const auctionId = String(req.params.id);
-    const auc = db.prepare('SELECT teacher_account_number FROM ec_auctions WHERE id = ?').get(auctionId) as
-      | { teacher_account_number: string }
-      | undefined;
+    const auc = await db.get<{ teacher_account_number: string }>(
+      'SELECT teacher_account_number FROM ec_auctions WHERE id = ?',
+      auctionId
+    );
     if (!auc) {
       res.status(404).json({ error: 'Auction not found.' });
       return;
@@ -1308,7 +1429,7 @@ export function createApp(db: DatabaseSync) {
       res.status(403).json({ error: 'You do not manage this auction.' });
       return;
     }
-    const result = settleAuction(db, auctionId);
+    const result = await settleAuction(db, auctionId);
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
@@ -1316,14 +1437,14 @@ export function createApp(db: DatabaseSync) {
     res.json(result);
   });
 
-  app.post('/api/market/allotments/:id/buy', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+  app.post('/api/market/allotments/:id/buy', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
     const qty = Number(req.body?.quantity);
     const currencyCode = String(req.body?.currencyCode ?? 'phi');
     if (!isValidCurrencyCode(currencyCode)) {
       res.status(400).json({ error: 'Invalid currency selected.' });
       return;
     }
-    const result = buyAuctionAllotment(db, String(req.params.id), req.user!.account_number, qty, currencyCode);
+    const result = await buyAuctionAllotment(db, String(req.params.id), req.user!.account_number, qty, currencyCode);
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
@@ -1331,8 +1452,8 @@ export function createApp(db: DatabaseSync) {
     res.json(result);
   });
 
-  app.post('/api/market/allotments/:id/finish', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
-    const result = finishAuctionAllotment(db, String(req.params.id), req.user!.account_number);
+  app.post('/api/market/allotments/:id/finish', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
+    const result = await finishAuctionAllotment(db, String(req.params.id), req.user!.account_number);
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
@@ -1340,7 +1461,7 @@ export function createApp(db: DatabaseSync) {
     res.json(result);
   });
 
-  app.post('/api/market/ec/sell', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+  app.post('/api/market/ec/sell', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
     const ecType: EcType = req.body?.ecType === 'summative' ? 'summative' : 'formative';
     const quantity = Number(req.body?.quantity);
     const receiveCurrency = String(req.body?.receiveCurrency ?? 'phi');
@@ -1348,7 +1469,7 @@ export function createApp(db: DatabaseSync) {
       res.status(400).json({ error: 'Invalid currency selected.' });
       return;
     }
-    const result = sellExtraCredit(db, req.user!.account_number, ecType, quantity, receiveCurrency);
+    const result = await sellExtraCredit(db, req.user!.account_number, ecType, quantity, receiveCurrency);
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
@@ -1356,27 +1477,28 @@ export function createApp(db: DatabaseSync) {
     res.json(result);
   });
 
-  app.put('/api/accounts/:accountNumber/ec-caps', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
+  app.put('/api/accounts/:accountNumber/ec-caps', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
     const num = String(req.params.accountNumber);
-    const student = db.prepare('SELECT * FROM users WHERE account_number = ?').get(num) as UserRow | undefined;
-    if (!student || !canManageStudent(req.user!, student)) {
+    const student = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', num);
+    if (!student || !(await canManageStudent(req.user!, student))) {
       res.status(403).json({ error: 'Cannot update limits for this student.' });
       return;
     }
-    const cur = ensureUserHoldings(db, num);
+    const cur = await ensureUserHoldings(db, num);
     const formativeCap = req.body?.formativeCap !== undefined ? Math.max(0, Math.floor(Number(req.body.formativeCap))) : cur.formativeCap;
     const summativeCap = req.body?.summativeCap !== undefined ? Math.max(0, Math.floor(Number(req.body.summativeCap))) : cur.summativeCap;
-    db.prepare('UPDATE user_ec_holdings SET formative_cap = ?, summative_cap = ? WHERE account_number = ?').run(
+    await db.run(
+      'UPDATE user_ec_holdings SET formative_cap = ?, summative_cap = ? WHERE account_number = ?',
       formativeCap,
       summativeCap,
       num
     );
-    res.json({ holdings: ensureUserHoldings(db, num) });
+    res.json({ holdings: await ensureUserHoldings(db, num) });
   });
 
   // ---- SET Card Game Multiplayer Rooms & Solo Competitive Scoring ----
-  app.get('/api/set/rooms', requireAuth, (_req, res) => {
-    res.json({ rooms: setRooms.listRooms() });
+  app.get('/api/set/rooms', requireAuth, async (_req, res) => {
+    res.json({ rooms: await setRooms.listRooms() });
   });
 
   app.post('/api/set/rooms', requireAuth, (req: AuthedRequest, res) => {
@@ -1391,8 +1513,8 @@ export function createApp(db: DatabaseSync) {
     res.status(201).json({ room: setRooms.serialize(room) });
   });
 
-  app.get('/api/set/rooms/:id', requireAuth, (req, res) => {
-    const room = setRooms.getRoom(String(req.params.id));
+  app.get('/api/set/rooms/:id', requireAuth, async (req, res) => {
+    const room = await setRooms.getRoom(String(req.params.id));
     if (!room) {
       res.status(404).json({ error: 'Room not found.' });
       return;
@@ -1400,8 +1522,8 @@ export function createApp(db: DatabaseSync) {
     res.json({ room: setRooms.serialize(room) });
   });
 
-  app.post('/api/set/rooms/:id/join', requireAuth, (req: AuthedRequest, res) => {
-    const room = setRooms.joinRoom(String(req.params.id), req.user!.account_number);
+  app.post('/api/set/rooms/:id/join', requireAuth, async (req: AuthedRequest, res) => {
+    const room = await setRooms.joinRoom(String(req.params.id), req.user!.account_number);
     if (!room) {
       res.status(404).json({ error: 'Room not found.' });
       return;
@@ -1419,8 +1541,8 @@ export function createApp(db: DatabaseSync) {
     res.json({ room: setRooms.serialize(result.room) });
   });
 
-  app.post('/api/set/rooms/:id/claim', requireAuth, (req: AuthedRequest, res) => {
-    const result = setRooms.claimSet(
+  app.post('/api/set/rooms/:id/claim', requireAuth, async (req: AuthedRequest, res) => {
+    const result = await setRooms.claimSet(
       String(req.params.id),
       req.user!.account_number,
       req.body?.cardIds
@@ -1433,30 +1555,28 @@ export function createApp(db: DatabaseSync) {
       valid: result.valid,
       message: result.message,
       zetaAwarded: result.zetaAwarded,
-      wallets: getWallets(db, req.user!.account_number),
+      wallets: await getWallets(db, req.user!.account_number),
       room: setRooms.serialize(result.room),
     });
   });
 
-  app.post('/api/set/solo/score', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/set/solo/score', requireAuth, async (req: AuthedRequest, res) => {
     const secondsRemaining = Math.max(0, Math.min(60, Math.round(Number(req.body?.secondsRemaining) || 0)));
     const setsInBoard = Math.max(1, Math.min(3, Math.floor(Number(req.body?.setsInBoard) || 1)));
-    const baseRow = db.prepare("SELECT points FROM point_rules WHERE rule_key = 'set_solo_win'").get() as
-      | { points: number }
-      | undefined;
+    const baseRow = await db.get<{ points: number }>("SELECT points FROM point_rules WHERE rule_key = 'set_solo_win'");
     const basePts = baseRow?.points ?? 10;
     const zetaAwarded = basePts + secondsRemaining;
     const now = new Date().toISOString();
 
-    creditWallet(db, req.user!.account_number, 'zeta', zetaAwarded);
-    db.prepare('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?').run(
+    await creditWallet(db, req.user!.account_number, 'zeta', zetaAwarded);
+    await db.run(
+      'UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?',
       zetaAwarded,
       req.user!.account_number
     );
-    db.prepare(`
-      INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-      VALUES (?, ?, 'set-game', 'set_solo_win', 'zeta', ?, ?, ?)
-    `).run(
+    await db.run(
+      `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+       VALUES (?, ?, 'set-game', 'set_solo_win', 'zeta', ?, ?, ?)`,
       `pt-${crypto.randomBytes(6).toString('hex')}`,
       req.user!.account_number,
       zetaAwarded,
@@ -1464,27 +1584,26 @@ export function createApp(db: DatabaseSync) {
       now
     );
 
-    const updated = db
-      .prepare('SELECT platform_points FROM users WHERE account_number = ?')
-      .get(req.user!.account_number) as { platform_points: number };
+    const updated = (await db.get<{ platform_points: number }>(
+      'SELECT platform_points FROM users WHERE account_number = ?',
+      req.user!.account_number
+    ))!;
     res.json({
       zetaAwarded,
       platformPoints: updated.platform_points,
-      wallets: getWallets(db, req.user!.account_number),
+      wallets: await getWallets(db, req.user!.account_number),
     });
   });
 
   // ---- Paper Work PDF Submissions & Direct Teacher Feedback ----
   const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
 
-  const canAccessSubmission = (actor: UserRow, ownerAccountNumber: string): boolean => {
+  const canAccessSubmission = async (actor: UserRow, ownerAccountNumber: string): Promise<boolean> => {
     if (actor.role === 'admin') return true;
     if (actor.account_number === ownerAccountNumber) return true;
     if (actor.role === 'teacher') {
-      const student = db
-        .prepare('SELECT * FROM users WHERE account_number = ?')
-        .get(ownerAccountNumber) as UserRow | undefined;
-      if (student && canManageStudent(actor, student)) return true;
+      const student = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', ownerAccountNumber);
+      if (student && (await canManageStudent(actor, student))) return true;
     }
     return false;
   };
@@ -1499,7 +1618,7 @@ export function createApp(db: DatabaseSync) {
     return base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
   };
 
-  const formatSubmissionRow = (row: {
+  const formatSubmissionRow = async (row: {
     id: string;
     account_number: string;
     app_id: string;
@@ -1510,22 +1629,20 @@ export function createApp(db: DatabaseSync) {
     student_note: string;
     created_at: string;
   }) => {
-    const msgStats = db
-      .prepare('SELECT COUNT(*) as c FROM submission_messages WHERE submission_id = ?')
-      .get(row.id) as { c: number };
-    const latestMsg = db
-      .prepare(
-        'SELECT id, sender_account_number, sender_role, body, created_at FROM submission_messages WHERE submission_id = ? ORDER BY created_at DESC LIMIT 1'
-      )
-      .get(row.id) as
-      | {
-          id: string;
-          sender_account_number: string;
-          sender_role: string;
-          body: string;
-          created_at: string;
-        }
-      | undefined;
+    const msgStats = await db.get<{ c: number | string }>(
+      'SELECT COUNT(*) as c FROM submission_messages WHERE submission_id = ?',
+      row.id
+    );
+    const latestMsg = await db.get<{
+      id: string;
+      sender_account_number: string;
+      sender_role: string;
+      body: string;
+      created_at: string;
+    }>(
+      'SELECT id, sender_account_number, sender_role, body, created_at FROM submission_messages WHERE submission_id = ? ORDER BY created_at DESC LIMIT 1',
+      row.id
+    );
 
     return {
       id: row.id,
@@ -1537,7 +1654,7 @@ export function createApp(db: DatabaseSync) {
       sizeBytes: row.size_bytes,
       studentNote: row.student_note,
       createdAt: row.created_at,
-      messageCount: msgStats.c,
+      messageCount: Number(msgStats?.c ?? 0),
       latestMessage: latestMsg
         ? {
             id: latestMsg.id,
@@ -1554,7 +1671,7 @@ export function createApp(db: DatabaseSync) {
     '/api/submissions/pdf',
     express.json({ limit: '15mb' }),
     requireAuth,
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const appId = String(req.body?.appId ?? '').trim();
       const sectionId = String(req.body?.sectionId ?? '').trim().slice(0, 80);
       const sectionTitle = String(req.body?.sectionTitle ?? '').trim().slice(0, 160);
@@ -1590,10 +1707,9 @@ export function createApp(db: DatabaseSync) {
 
       const id = `pdf-${crypto.randomBytes(6).toString('hex')}`;
       const now = new Date().toISOString();
-      db.prepare(`
-        INSERT INTO pdf_submissions (id, account_number, app_id, section_id, section_title, original_filename, size_bytes, pdf_data, student_note, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
+      await db.run(
+        `INSERT INTO pdf_submissions (id, account_number, app_id, section_id, section_title, original_filename, size_bytes, pdf_data, student_note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         req.user!.account_number,
         appId,
@@ -1607,7 +1723,7 @@ export function createApp(db: DatabaseSync) {
       );
 
       res.status(201).json({
-        submission: formatSubmissionRow({
+        submission: await formatSubmissionRow({
           id,
           account_number: req.user!.account_number,
           app_id: appId,
@@ -1622,7 +1738,7 @@ export function createApp(db: DatabaseSync) {
     }
   );
 
-  app.get('/api/submissions/mine', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/submissions/mine', requireAuth, async (req: AuthedRequest, res) => {
     const appId = req.query.appId ? String(req.query.appId) : null;
     const sectionId = req.query.sectionId ? String(req.query.sectionId) : null;
 
@@ -1642,7 +1758,7 @@ export function createApp(db: DatabaseSync) {
     }
     sql += ' ORDER BY created_at DESC';
 
-    const rows = db.prepare(sql).all(...params) as Array<{
+    const rows = await db.all<{
       id: string;
       account_number: string;
       app_id: string;
@@ -1652,15 +1768,14 @@ export function createApp(db: DatabaseSync) {
       size_bytes: number;
       student_note: string;
       created_at: string;
-    }>;
+    }>(sql, ...params);
 
-    res.json({ submissions: rows.map(formatSubmissionRow) });
+    const submissions = await Promise.all(rows.map(formatSubmissionRow));
+    res.json({ submissions });
   });
 
-  app.get('/api/submissions/class/:classId', requireAuth, requireRole('teacher', 'admin'), (req: AuthedRequest, res) => {
-    const cls = db
-      .prepare('SELECT * FROM classes WHERE id = ?')
-      .get(String(req.params.classId)) as ClassRow | undefined;
+  app.get('/api/submissions/class/:classId', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', String(req.params.classId));
     if (!cls) {
       res.status(404).json({ error: 'Class not found.' });
       return;
@@ -1690,7 +1805,7 @@ export function createApp(db: DatabaseSync) {
     }
     sql += ' ORDER BY p.created_at DESC';
 
-    const rows = db.prepare(sql).all(...params) as Array<{
+    const rows = await db.all<{
       id: string;
       account_number: string;
       app_id: string;
@@ -1700,9 +1815,9 @@ export function createApp(db: DatabaseSync) {
       size_bytes: number;
       student_note: string;
       created_at: string;
-    }>;
+    }>(sql, ...params);
 
-    const formatted = rows.map(formatSubmissionRow);
+    const formatted = await Promise.all(rows.map(formatSubmissionRow));
     const groupMap = new Map<
       string,
       { sectionId: string; sectionTitle: string; appId: string; submissionCount: number; studentSet: Set<string> }
@@ -1734,17 +1849,16 @@ export function createApp(db: DatabaseSync) {
     res.json({ submissions: formatted, bySection });
   });
 
-  app.get('/api/submissions/:submissionId/file', requireAuth, (req: AuthedRequest, res) => {
-    const row = db
-      .prepare('SELECT account_number, original_filename, pdf_data FROM pdf_submissions WHERE id = ?')
-      .get(String(req.params.submissionId)) as
-      | { account_number: string; original_filename: string; pdf_data: Uint8Array }
-      | undefined;
+  app.get('/api/submissions/:submissionId/file', requireAuth, async (req: AuthedRequest, res) => {
+    const row = await db.get<{ account_number: string; original_filename: string; pdf_data: Uint8Array }>(
+      'SELECT account_number, original_filename, pdf_data FROM pdf_submissions WHERE id = ?',
+      String(req.params.submissionId)
+    );
     if (!row) {
       res.status(404).json({ error: 'PDF submission not found.' });
       return;
     }
-    if (!canAccessSubmission(req.user!, row.account_number)) {
+    if (!(await canAccessSubmission(req.user!, row.account_number))) {
       res.status(403).json({ error: 'You do not have access to this PDF.' });
       return;
     }
@@ -1757,31 +1871,31 @@ export function createApp(db: DatabaseSync) {
     res.send(buf);
   });
 
-  app.get('/api/submissions/:submissionId/messages', requireAuth, (req: AuthedRequest, res) => {
-    const sub = db
-      .prepare('SELECT id, account_number FROM pdf_submissions WHERE id = ?')
-      .get(String(req.params.submissionId)) as { id: string; account_number: string } | undefined;
+  app.get('/api/submissions/:submissionId/messages', requireAuth, async (req: AuthedRequest, res) => {
+    const sub = await db.get<{ id: string; account_number: string }>(
+      'SELECT id, account_number FROM pdf_submissions WHERE id = ?',
+      String(req.params.submissionId)
+    );
     if (!sub) {
       res.status(404).json({ error: 'PDF submission not found.' });
       return;
     }
-    if (!canAccessSubmission(req.user!, sub.account_number)) {
+    if (!(await canAccessSubmission(req.user!, sub.account_number))) {
       res.status(403).json({ error: 'You do not have access to this feedback thread.' });
       return;
     }
 
-    const rows = db
-      .prepare(
-        'SELECT id, submission_id, sender_account_number, sender_role, body, created_at FROM submission_messages WHERE submission_id = ? ORDER BY created_at ASC'
-      )
-      .all(sub.id) as Array<{
+    const rows = await db.all<{
       id: string;
       submission_id: string;
       sender_account_number: string;
       sender_role: string;
       body: string;
       created_at: string;
-    }>;
+    }>(
+      'SELECT id, submission_id, sender_account_number, sender_role, body, created_at FROM submission_messages WHERE submission_id = ? ORDER BY created_at ASC',
+      sub.id
+    );
 
     res.json({
       messages: rows.map((m) => ({
@@ -1795,15 +1909,16 @@ export function createApp(db: DatabaseSync) {
     });
   });
 
-  app.post('/api/submissions/:submissionId/messages', requireAuth, (req: AuthedRequest, res) => {
-    const sub = db
-      .prepare('SELECT id, account_number FROM pdf_submissions WHERE id = ?')
-      .get(String(req.params.submissionId)) as { id: string; account_number: string } | undefined;
+  app.post('/api/submissions/:submissionId/messages', requireAuth, async (req: AuthedRequest, res) => {
+    const sub = await db.get<{ id: string; account_number: string }>(
+      'SELECT id, account_number FROM pdf_submissions WHERE id = ?',
+      String(req.params.submissionId)
+    );
     if (!sub) {
       res.status(404).json({ error: 'PDF submission not found.' });
       return;
     }
-    if (!canAccessSubmission(req.user!, sub.account_number)) {
+    if (!(await canAccessSubmission(req.user!, sub.account_number))) {
       res.status(403).json({ error: 'You cannot send messages on this submission.' });
       return;
     }
@@ -1816,10 +1931,16 @@ export function createApp(db: DatabaseSync) {
 
     const id = `msg-${crypto.randomBytes(6).toString('hex')}`;
     const now = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO submission_messages (id, submission_id, sender_account_number, sender_role, body, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, sub.id, req.user!.account_number, req.user!.role, body, now);
+    await db.run(
+      `INSERT INTO submission_messages (id, submission_id, sender_account_number, sender_role, body, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      id,
+      sub.id,
+      req.user!.account_number,
+      req.user!.role,
+      body,
+      now
+    );
 
     res.status(201).json({
       message: {
@@ -1833,10 +1954,11 @@ export function createApp(db: DatabaseSync) {
     });
   });
 
-  app.delete('/api/submissions/:submissionId', requireAuth, (req: AuthedRequest, res) => {
-    const sub = db
-      .prepare('SELECT id, account_number FROM pdf_submissions WHERE id = ?')
-      .get(String(req.params.submissionId)) as { id: string; account_number: string } | undefined;
+  app.delete('/api/submissions/:submissionId', requireAuth, async (req: AuthedRequest, res) => {
+    const sub = await db.get<{ id: string; account_number: string }>(
+      'SELECT id, account_number FROM pdf_submissions WHERE id = ?',
+      String(req.params.submissionId)
+    );
     if (!sub) {
       res.status(404).json({ error: 'PDF submission not found.' });
       return;
@@ -1845,8 +1967,174 @@ export function createApp(db: DatabaseSync) {
       res.status(403).json({ error: 'Only the student who uploaded this PDF can remove it.' });
       return;
     }
-    db.prepare('DELETE FROM pdf_submissions WHERE id = ?').run(sub.id);
+    await db.run('DELETE FROM pdf_submissions WHERE id = ?', sub.id);
     res.json({ ok: true });
+  });
+
+  // ---- Granular JSON Backup Exports ----
+  const sendJsonBackup = (res: express.Response, filename: string, payload: unknown) => {
+    const safeName = filename.replace(/[^A-Za-z0-9._-]/g, '_');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    res.send(JSON.stringify(payload, null, 2));
+  };
+
+  const dateStamp = () => new Date().toISOString().slice(0, 10);
+
+  // Student (or any signed-in user): export everything linked to their own account
+  app.get('/api/exports/me.json', requireAuth, async (req: AuthedRequest, res) => {
+    const includePdfs = req.query.includePdfs !== '0';
+    const me = req.user!;
+    const payload = await buildBackupExport(db, {
+      scope: me.role === 'student' ? 'student' : 'individual',
+      exportedBy: { accountNumber: me.account_number, role: me.role },
+      accountNumbers: [me.account_number],
+      includePdfs,
+    });
+    sendJsonBackup(res, `fennlandia-backup-account-${me.account_number}-${dateStamp()}.json`, payload);
+  });
+
+  // Teacher (own class) or Admin (any class): export full class backup
+  app.get('/api/exports/class/:classId.json', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const classId = String(req.params.classId);
+    const cls = await db.get<{ id: string; name: string; teacher_account_number: string }>(
+      'SELECT id, name, teacher_account_number FROM classes WHERE id = ?',
+      classId
+    );
+    if (!cls) {
+      res.status(404).json({ error: 'Class not found.' });
+      return;
+    }
+    if (req.user!.role !== 'admin' && cls.teacher_account_number !== req.user!.account_number) {
+      res.status(403).json({ error: 'You can only export backups for your own classes.' });
+      return;
+    }
+    const studentRows = await db.all<{ account_number: string }>(
+      "SELECT account_number FROM users WHERE class_id = ? AND role = 'student' ORDER BY account_number ASC",
+      classId
+    );
+    const includePdfs = req.query.includePdfs !== '0';
+    const payload = await buildBackupExport(db, {
+      scope: 'class',
+      exportedBy: { accountNumber: req.user!.account_number, role: req.user!.role },
+      accountNumbers: studentRows.map((r) => r.account_number),
+      classIds: [classId],
+      teacherAccountNumbers: [cls.teacher_account_number],
+      includePdfs,
+      scopeMetadata: {
+        classId: cls.id,
+        className: cls.name,
+        teacherAccountNumber: cls.teacher_account_number,
+      },
+    });
+    sendJsonBackup(res, `fennlandia-backup-class-${classId}-${dateStamp()}.json`, payload);
+  });
+
+  // Teacher (own roster) or Admin (any teacher's roster via ?teacher=): export all students across classes
+  app.get('/api/exports/teacher/roster.json', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const requestedTeacher = typeof req.query.teacher === 'string' ? req.query.teacher.trim() : '';
+    const targetTeacher =
+      req.user!.role === 'admin' && requestedTeacher ? requestedTeacher : req.user!.account_number;
+
+    const teacherRow = await db.get<{ account_number: string; role: UserRole }>(
+      'SELECT account_number, role FROM users WHERE account_number = ?',
+      targetTeacher
+    );
+    if (!teacherRow || (teacherRow.role !== 'teacher' && teacherRow.role !== 'admin')) {
+      res.status(404).json({ error: 'Teacher account not found.' });
+      return;
+    }
+
+    const classRows = await db.all<{ id: string }>(
+      'SELECT id FROM classes WHERE teacher_account_number = ? ORDER BY created_at ASC',
+      targetTeacher
+    );
+    const classIds = classRows.map((c) => c.id);
+
+    const accountSet = new Set<string>();
+    for (const cid of classIds) {
+      const rows = await db.all<{ account_number: string }>(
+        "SELECT account_number FROM users WHERE class_id = ? AND role = 'student'",
+        cid
+      );
+      for (const r of rows) accountSet.add(r.account_number);
+    }
+    const createdByTeacher = await db.all<{ account_number: string }>(
+      "SELECT account_number FROM users WHERE created_by = ? AND role = 'student'",
+      targetTeacher
+    );
+    for (const r of createdByTeacher) accountSet.add(r.account_number);
+
+    const includePdfs = req.query.includePdfs !== '0';
+    const payload = await buildBackupExport(db, {
+      scope: 'teacher_roster',
+      exportedBy: { accountNumber: req.user!.account_number, role: req.user!.role },
+      accountNumbers: Array.from(accountSet),
+      classIds,
+      teacherAccountNumbers: [targetTeacher],
+      includePdfs,
+      scopeMetadata: {
+        teacherAccountNumber: targetTeacher,
+        classCount: classIds.length,
+      },
+    });
+    sendJsonBackup(res, `fennlandia-backup-roster-${targetTeacher}-${dateStamp()}.json`, payload);
+  });
+
+  // Teacher (own student) or Admin (any individual user): export one account
+  app.get('/api/exports/account/:accountNumber.json', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const accountNumber = String(req.params.accountNumber).trim();
+    const target = await db.get<{
+      account_number: string;
+      role: UserRole;
+      class_id: string | null;
+      created_by: string | null;
+    }>('SELECT account_number, role, class_id, created_by FROM users WHERE account_number = ?', accountNumber);
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (req.user!.role !== 'admin') {
+      const cls = target.class_id
+        ? await db.get<{ teacher_account_number: string }>(
+            'SELECT teacher_account_number FROM classes WHERE id = ?',
+            target.class_id
+          )
+        : undefined;
+      const owned =
+        target.role === 'student' &&
+        (cls?.teacher_account_number === req.user!.account_number || target.created_by === req.user!.account_number);
+      if (!owned) {
+        res.status(403).json({ error: 'You can only export backups for students in your classes.' });
+        return;
+      }
+    }
+    const includePdfs = req.query.includePdfs !== '0';
+    const payload = await buildBackupExport(db, {
+      scope: 'individual',
+      exportedBy: { accountNumber: req.user!.account_number, role: req.user!.role },
+      accountNumbers: [target.account_number],
+      includePdfs,
+      scopeMetadata: { targetAccountNumber: target.account_number, targetRole: target.role },
+    });
+    sendJsonBackup(res, `fennlandia-backup-account-${target.account_number}-${dateStamp()}.json`, payload);
+  });
+
+  // Admin only: export the entire site of users and platform data
+  app.get('/api/exports/admin/all.json', requireAuth, requireRole('admin'), async (req: AuthedRequest, res) => {
+    const allUsers = await db.all<{ account_number: string }>(
+      'SELECT account_number FROM users ORDER BY role ASC, account_number ASC'
+    );
+    const includePdfs = req.query.includePdfs !== '0';
+    const payload = await buildBackupExport(db, {
+      scope: 'all_users',
+      exportedBy: { accountNumber: req.user!.account_number, role: req.user!.role },
+      accountNumbers: allUsers.map((u) => u.account_number),
+      includeAllPlatformRecords: true,
+      includePdfs,
+      scopeMetadata: { scope: 'entire_site' },
+    });
+    sendJsonBackup(res, `fennlandia-backup-all-users-${dateStamp()}.json`, payload);
   });
 
   return app;

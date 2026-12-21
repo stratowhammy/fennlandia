@@ -4,6 +4,7 @@ import {
   Calculator,
   Coins,
   Compass,
+  Download,
   Gamepad2,
   Gavel,
   KeyRound,
@@ -18,6 +19,7 @@ import {
   ALL_CURRENCY_CODES,
   CURRENCY_META,
   apiGetPointsHistory,
+  downloadMyBackupJson,
   formatMoney,
   type AppCatalogEntry,
   type AppId,
@@ -64,6 +66,28 @@ export const StudentHub: React.FC<StudentHubProps> = ({
   onLogout,
 }) => {
   const [transactions, setTransactions] = useState<PointTransaction[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleBackupMyData = async () => {
+    setExporting(true);
+    setBackupNotice(null);
+    try {
+      await downloadMyBackupJson(user.accountNumber, true);
+      setBackupNotice({
+        kind: 'ok',
+        text: 'Backup downloaded! It includes all of your progress, currencies, extra credit, awards, and submitted PDF work.',
+      });
+    } catch (err) {
+      setBackupNotice({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not download your backup.',
+      });
+    } finally {
+      setExporting(false);
+      setTimeout(() => setBackupNotice(null), 5000);
+    }
+  };
 
   useEffect(() => {
     apiGetPointsHistory()
@@ -126,6 +150,16 @@ export const StudentHub: React.FC<StudentHubProps> = ({
             </button>
             <button
               type="button"
+              onClick={handleBackupMyData}
+              disabled={exporting}
+              title="Download a full backup of your progress, currencies, extra credit, and submitted work"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 border border-sky-500 text-xs font-bold cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {exporting ? 'Saving...' : 'Backup My Data'}
+            </button>
+            <button
+              type="button"
               onClick={onOpenChangePassword}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs cursor-pointer"
             >
@@ -145,6 +179,18 @@ export const StudentHub: React.FC<StudentHubProps> = ({
       </header>
 
       <main className="max-w-[1200px] w-full mx-auto p-5 space-y-6">
+        {backupNotice && (
+          <div
+            role="status"
+            className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${
+              backupNotice.kind === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            {backupNotice.text}
+          </div>
+        )}
         <section>
           <h2 className="text-lg font-extrabold text-slate-900">Your Apps</h2>
           <p className="text-xs text-slate-600 mt-0.5">

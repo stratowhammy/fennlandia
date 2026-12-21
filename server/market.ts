@@ -6,6 +6,7 @@ import {
   CURRENCY_BY_CODE,
   type CurrencyCode,
 } from './db';
+import { asDbClient, type DbClient } from './dbAdapter';
 
 export type EcType = 'formative' | 'summative';
 
@@ -36,8 +37,9 @@ export function isValidCurrencyCode(val: string): val is CurrencyCode {
   return (ALL_CURRENCY_CODES as readonly string[]).includes(val);
 }
 
-export function getCurrencyRates(db: DatabaseSync): CurrencyRateRow[] {
-  const rows = db.prepare('SELECT * FROM currency_rates ORDER BY currency_code').all() as unknown as CurrencyRateRow[];
+export async function getCurrencyRates(dbOrClient: DbClient | DatabaseSync): Promise<CurrencyRateRow[]> {
+  const db = asDbClient(dbOrClient);
+  const rows = await db.all<CurrencyRateRow>('SELECT * FROM currency_rates ORDER BY currency_code');
   if (rows.length === 0) {
     return APP_CURRENCIES.map((c) => ({
       currency_code: c.code,
@@ -81,26 +83,28 @@ export function toFormativeEquivalent(
   return Math.round((amount / r) * 10000) / 10000;
 }
 
-export function ensureUserHoldings(db: DatabaseSync, accountNumber: string): UserEcHoldings {
-  let row = db
-    .prepare('SELECT * FROM user_ec_holdings WHERE account_number = ?')
-    .get(accountNumber) as
-    | {
-        formative_held: number;
-        summative_held: number;
-        formative_purchased: number;
-        summative_purchased: number;
-        formative_cap: number;
-        summative_cap: number;
-        trophies: number;
-      }
-    | undefined;
+export async function ensureUserHoldings(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string
+): Promise<UserEcHoldings> {
+  const db = asDbClient(dbOrClient);
+  let row = await db.get<{
+    formative_held: number;
+    summative_held: number;
+    formative_purchased: number;
+    summative_purchased: number;
+    formative_cap: number;
+    summative_cap: number;
+    trophies: number;
+  }>('SELECT * FROM user_ec_holdings WHERE account_number = ?', accountNumber);
 
   if (!row) {
-    db.prepare(`
-      INSERT INTO user_ec_holdings (account_number, formative_held, summative_held, formative_purchased, summative_purchased, formative_cap, summative_cap, trophies)
-      VALUES (?, 0, 0, 0, 0, 100, 20, 0)
-    `).run(accountNumber);
+    await db.run(
+      `INSERT INTO user_ec_holdings (account_number, formative_held, summative_held, formative_purchased, summative_purchased, formative_cap, summative_cap, trophies)
+       VALUES (?, 0, 0, 0, 0, 100, 20, 0)
+       ON CONFLICT (account_number) DO NOTHING`,
+      accountNumber
+    );
     row = {
       formative_held: 0,
       summative_held: 0,
@@ -123,82 +127,102 @@ export function ensureUserHoldings(db: DatabaseSync, accountNumber: string): Use
   };
 }
 
-export function getWallets(db: DatabaseSync, accountNumber: string): Record<CurrencyCode, number> {
-  const rows = db
-    .prepare('SELECT currency_code, balance FROM user_wallets WHERE account_number = ?')
-    .all(accountNumber) as Array<{ currency_code: CurrencyCode; balance: number }>;
+export async function getWallets(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string
+): Promise<Record<CurrencyCode, number>> {
+  const db = asDbClient(dbOrClient);
+  const rows = await db.all<{ currency_code: CurrencyCode; balance: number }>(
+    'SELECT currency_code, balance FROM user_wallets WHERE account_number = ?',
+    accountNumber
+  );
 
   const wallets: Record<CurrencyCode, number> = { phi: 0, alpha: 0, delta: 0, zeta: 0, omega: 0, sigma: 0 };
   for (const r of rows) {
     if (isValidCurrencyCode(r.currency_code)) {
-      wallets[r.currency_code] = round2(r.balance);
+      wallets[r.currency_code] = round2(Number(r.balance));
     }
   }
   return wallets;
 }
 
-export function creditWallet(
-  db: DatabaseSync,
+export async function creditWallet(
+  dbOrClient: DbClient | DatabaseSync,
   accountNumber: string,
   currencyCode: CurrencyCode,
   amount: number
-): number {
+): Promise<number> {
+  const db = asDbClient(dbOrClient);
   const clean = round2(Math.max(0, amount));
-  db.prepare(`
-    INSERT INTO user_wallets (account_number, currency_code, balance)
-    VALUES (?, ?, ?)
-    ON CONFLICT(account_number, currency_code)
-    DO UPDATE SET balance = ROUND(balance + excluded.balance, 2)
-  `).run(accountNumber, currencyCode, clean);
-  const row = db
-    .prepare('SELECT balance FROM user_wallets WHERE account_number = ? AND currency_code = ?')
-    .get(accountNumber, currencyCode) as { balance: number };
-  return round2(row.balance);
+  await db.run(
+    `INSERT INTO user_wallets (account_number, currency_code, balance)
+     VALUES (?, ?, ?)
+     ON CONFLICT(account_number, currency_code)
+     DO UPDATE SET balance = ROUND((user_wallets.balance + excluded.balance) * 100) / 100`,
+    accountNumber,
+    currencyCode,
+    clean
+  );
+  const row = await db.get<{ balance: number }>(
+    'SELECT balance FROM user_wallets WHERE account_number = ? AND currency_code = ?',
+    accountNumber,
+    currencyCode
+  );
+  return round2(Number(row?.balance ?? 0));
 }
 
-export function debitWallet(
-  db: DatabaseSync,
+export async function debitWallet(
+  dbOrClient: DbClient | DatabaseSync,
   accountNumber: string,
   currencyCode: CurrencyCode,
   amount: number
-): { ok: true; balance: number } | { ok: false; error: string } {
+): Promise<{ ok: true; balance: number } | { ok: false; error: string }> {
+  const db = asDbClient(dbOrClient);
   const clean = round2(Math.max(0, amount));
-  const res = db
-    .prepare(
-      'UPDATE user_wallets SET balance = ROUND(balance - ?, 2) WHERE account_number = ? AND currency_code = ? AND balance + 0.0001 >= ?'
-    )
-    .run(clean, accountNumber, currencyCode, clean);
+  const res = await db.run(
+    'UPDATE user_wallets SET balance = ROUND((balance - ?) * 100) / 100 WHERE account_number = ? AND currency_code = ? AND balance + 0.0001 >= ?',
+    clean,
+    accountNumber,
+    currencyCode,
+    clean
+  );
   if (res.changes === 0) {
     const sym = CURRENCY_BY_CODE[currencyCode].symbol;
     return { ok: false, error: `Not enough ${CURRENCY_BY_CODE[currencyCode].name} (${sym}) balance.` };
   }
-  const row = db
-    .prepare('SELECT balance FROM user_wallets WHERE account_number = ? AND currency_code = ?')
-    .get(accountNumber, currencyCode) as { balance: number };
-  return { ok: true, balance: round2(Math.max(0, row.balance)) };
+  const row = await db.get<{ balance: number }>(
+    'SELECT balance FROM user_wallets WHERE account_number = ? AND currency_code = ?',
+    accountNumber,
+    currencyCode
+  );
+  return { ok: true, balance: round2(Math.max(0, Number(row?.balance ?? 0))) };
 }
 
-export function awardTrophy(db: DatabaseSync, accountNumber: string, count = 1): number {
-  ensureUserHoldings(db, accountNumber);
-  db.prepare('UPDATE user_ec_holdings SET trophies = trophies + ? WHERE account_number = ?').run(
-    count,
+export async function awardTrophy(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string,
+  count = 1
+): Promise<number> {
+  const db = asDbClient(dbOrClient);
+  await ensureUserHoldings(db, accountNumber);
+  await db.run('UPDATE user_ec_holdings SET trophies = trophies + ? WHERE account_number = ?', count, accountNumber);
+  const row = await db.get<{ trophies: number }>(
+    'SELECT trophies FROM user_ec_holdings WHERE account_number = ?',
     accountNumber
   );
-  const row = db
-    .prepare('SELECT trophies FROM user_ec_holdings WHERE account_number = ?')
-    .get(accountNumber) as { trophies: number };
-  return row.trophies;
+  return row?.trophies ?? 0;
 }
 
-export function getEcMarketPrices(db: DatabaseSync) {
-  const rates = getCurrencyRates(db);
-  const rows = db.prepare('SELECT * FROM ec_market_state').all() as Array<{
+export async function getEcMarketPrices(dbOrClient: DbClient | DatabaseSync) {
+  const db = asDbClient(dbOrClient);
+  const rates = await getCurrencyRates(db);
+  const rows = await db.all<{
     ec_type: EcType;
     base_formative_units: number;
     market_multiplier: number;
     total_sold: number;
     updated_at: string;
-  }>;
+  }>('SELECT * FROM ec_market_state');
 
   const map: Record<
     EcType,
@@ -232,13 +256,14 @@ export function getEcMarketPrices(db: DatabaseSync) {
   return { rates, ecMarket: map };
 }
 
-export function exchangeCurrency(
-  db: DatabaseSync,
+export async function exchangeCurrency(
+  dbOrClient: DbClient | DatabaseSync,
   accountNumber: string,
   fromCode: CurrencyCode,
   toCode: CurrencyCode,
   amount: number
 ) {
+  const db = asDbClient(dbOrClient);
   if (fromCode === toCode) {
     return { ok: false as const, error: 'Choose two different currencies to exchange.' };
   }
@@ -246,27 +271,39 @@ export function exchangeCurrency(
   if (!Number.isFinite(cleanAmt) || cleanAmt <= 0) {
     return { ok: false as const, error: 'Enter a positive amount to exchange.' };
   }
-  const rates = getCurrencyRates(db);
+  const rates = await getCurrencyRates(db);
   const received = convertCurrency(rates, cleanAmt, fromCode, toCode);
   if (received <= 0) {
     return { ok: false as const, error: 'Amount is too small to convert.' };
   }
 
-  const deb = debitWallet(db, accountNumber, fromCode, cleanAmt);
+  const deb = await debitWallet(db, accountNumber, fromCode, cleanAmt);
   if (!deb.ok) return { ok: false as const, error: deb.error };
-  creditWallet(db, accountNumber, toCode, received);
+  await creditWallet(db, accountNumber, toCode, received);
 
   const now = new Date().toISOString();
   const fSym = CURRENCY_BY_CODE[fromCode].symbol;
   const tSym = CURRENCY_BY_CODE[toCode].symbol;
-  db.prepare(`
-    INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-    VALUES (?, ?, 'exchange', NULL, ?, ?, ?, ?)
-  `).run(`pt-${crypto.randomBytes(6).toString('hex')}`, accountNumber, fromCode, -cleanAmt, `Exchanged ${fSym}${cleanAmt} → ${tSym}${received}`, now);
-  db.prepare(`
-    INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-    VALUES (?, ?, 'exchange', NULL, ?, ?, ?, ?)
-  `).run(`pt-${crypto.randomBytes(6).toString('hex')}`, accountNumber, toCode, received, `Received from ${fSym}${cleanAmt} exchange`, now);
+  await db.run(
+    `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+     VALUES (?, ?, 'exchange', NULL, ?, ?, ?, ?)`,
+    `pt-${crypto.randomBytes(6).toString('hex')}`,
+    accountNumber,
+    fromCode,
+    -cleanAmt,
+    `Exchanged ${fSym}${cleanAmt} → ${tSym}${received}`,
+    now
+  );
+  await db.run(
+    `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+     VALUES (?, ?, 'exchange', NULL, ?, ?, ?, ?)`,
+    `pt-${crypto.randomBytes(6).toString('hex')}`,
+    accountNumber,
+    toCode,
+    received,
+    `Received from ${fSym}${cleanAmt} exchange`,
+    now
+  );
 
   return {
     ok: true as const,
@@ -274,71 +311,78 @@ export function exchangeCurrency(
     toCode,
     spent: cleanAmt,
     received,
-    wallets: getWallets(db, accountNumber),
+    wallets: await getWallets(db, accountNumber),
   };
 }
 
-export function sellExtraCredit(
-  db: DatabaseSync,
+export async function sellExtraCredit(
+  dbOrClient: DbClient | DatabaseSync,
   accountNumber: string,
   ecType: EcType,
   quantity: number,
   receiveCurrency: CurrencyCode
 ) {
+  const db = asDbClient(dbOrClient);
   const qty = Math.floor(quantity);
   if (!Number.isFinite(qty) || qty < 1) {
     return { ok: false as const, error: 'Enter a whole number of extra credit points (1 or more).' };
   }
 
-  const holdings = ensureUserHoldings(db, accountNumber);
+  const holdings = await ensureUserHoldings(db, accountNumber);
   const held = ecType === 'formative' ? holdings.formativeHeld : holdings.summativeHeld;
   if (held < qty) {
     return { ok: false as const, error: `You only hold ${held} ${ecType} extra credit point(s).` };
   }
 
-  const { ecMarket } = getEcMarketPrices(db);
+  const { ecMarket } = await getEcMarketPrices(db);
   const unitPrice = ecMarket[ecType].prices[receiveCurrency];
   const payout = round2(unitPrice * qty);
 
-  // Deduct held extra credit
   if (ecType === 'formative') {
-    db.prepare('UPDATE user_ec_holdings SET formative_held = formative_held - ? WHERE account_number = ?').run(
-      qty,
-      accountNumber
-    );
+    await db.run('UPDATE user_ec_holdings SET formative_held = formative_held - ? WHERE account_number = ?', qty, accountNumber);
   } else {
-    db.prepare('UPDATE user_ec_holdings SET summative_held = summative_held - ? WHERE account_number = ?').run(
-      qty,
-      accountNumber
-    );
+    await db.run('UPDATE user_ec_holdings SET summative_held = summative_held - ? WHERE account_number = ?', qty, accountNumber);
   }
 
-  // Credit student's chosen currency wallet
-  creditWallet(db, accountNumber, receiveCurrency, payout);
+  await creditWallet(db, accountNumber, receiveCurrency, payout);
 
-  // Depress market value slightly on every sale (-0.5% per Formative, -1.0% per Summative, floor 0.50x)
   const dropFactor = ecType === 'formative' ? 0.005 * qty : 0.01 * qty;
   const now = new Date().toISOString();
-  const curState = db.prepare('SELECT base_formative_units, market_multiplier FROM ec_market_state WHERE ec_type = ?').get(ecType) as {
-    base_formative_units: number;
-    market_multiplier: number;
-  };
-  const nextMultiplier = Math.max(0.5, Math.round((curState.market_multiplier * (1 - dropFactor)) * 10000) / 10000);
-  db.prepare(
-    'UPDATE ec_market_state SET market_multiplier = ?, total_sold = total_sold + ?, updated_at = ? WHERE ec_type = ?'
-  ).run(nextMultiplier, qty, now, ecType);
+  const curState = (await db.get<{ base_formative_units: number; market_multiplier: number }>(
+    'SELECT base_formative_units, market_multiplier FROM ec_market_state WHERE ec_type = ?',
+    ecType
+  ))!;
+  const nextMultiplier = Math.max(0.5, Math.round(curState.market_multiplier * (1 - dropFactor) * 10000) / 10000);
+  await db.run(
+    'UPDATE ec_market_state SET market_multiplier = ?, total_sold = total_sold + ?, updated_at = ? WHERE ec_type = ?',
+    nextMultiplier,
+    qty,
+    now,
+    ecType
+  );
 
   const nextFv = Math.round(curState.base_formative_units * nextMultiplier * 10000) / 10000;
-  db.prepare(`
-    INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(`hist-${crypto.randomBytes(6).toString('hex')}`, ecType, nextFv, `Sold ${qty} ${ecType} (-${round2(dropFactor * 100)}%)`, now);
+  await db.run(
+    `INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    `hist-${crypto.randomBytes(6).toString('hex')}`,
+    ecType,
+    nextFv,
+    `Sold ${qty} ${ecType} (-${round2(dropFactor * 100)}%)`,
+    now
+  );
 
   const sym = CURRENCY_BY_CODE[receiveCurrency].symbol;
-  db.prepare(`
-    INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-    VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)
-  `).run(`pt-${crypto.randomBytes(6).toString('hex')}`, accountNumber, receiveCurrency, payout, `Sold ${qty} ${ecType} EC for ${sym}${payout}`, now);
+  await db.run(
+    `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+     VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)`,
+    `pt-${crypto.randomBytes(6).toString('hex')}`,
+    accountNumber,
+    receiveCurrency,
+    payout,
+    `Sold ${qty} ${ecType} EC for ${sym}${payout}`,
+    now
+  );
 
   return {
     ok: true as const,
@@ -346,8 +390,8 @@ export function sellExtraCredit(
     receiveCurrency,
     newMarketMultiplier: nextMultiplier,
     newFormativeValue: nextFv,
-    wallets: getWallets(db, accountNumber),
-    holdings: ensureUserHoldings(db, accountNumber),
+    wallets: await getWallets(db, accountNumber),
+    holdings: await ensureUserHoldings(db, accountNumber),
   };
 }
 
@@ -359,17 +403,16 @@ export const STORE_BASE_EC_STOCK = 20;
 export const STORE_RETAIL_MARKUP = 1.25; // +25% retail markup
 export const STORE_MAX_PER_CYCLE = 2;
 
-export function tickAuctions(db: DatabaseSync, nowMs: number = Date.now()) {
-  const openAuctions = db
-    .prepare("SELECT * FROM ec_auctions WHERE status = 'open'")
-    .all() as Array<{
-      id: string;
-      highest_bid_currency: CurrencyCode | null;
-      highest_bid_amount: number | null;
-      highest_bid_formative_eq: number | null;
-      next_auto_bid_at: string | null;
-      ends_at: string | null;
-    }>;
+export async function tickAuctions(dbOrClient: DbClient | DatabaseSync, nowMs: number = Date.now()) {
+  const db = asDbClient(dbOrClient);
+  const openAuctions = await db.all<{
+    id: string;
+    highest_bid_currency: CurrencyCode | null;
+    highest_bid_amount: number | null;
+    highest_bid_formative_eq: number | null;
+    next_auto_bid_at: string | null;
+    ends_at: string | null;
+  }>("SELECT * FROM ec_auctions WHERE status = 'open'");
 
   const settledIds: string[] = [];
 
@@ -380,7 +423,6 @@ export function tickAuctions(db: DatabaseSync, nowMs: number = Date.now()) {
     let curFormEq = auc.highest_bid_formative_eq;
     let nextAutoMs = auc.next_auto_bid_at ? new Date(auc.next_auto_bid_at).getTime() : null;
 
-    // Trigger automated +5% bids every 30s after the latest bid until nowMs (or ends_at)
     let guard = 0;
     while (
       nextAutoMs !== null &&
@@ -396,10 +438,9 @@ export function tickAuctions(db: DatabaseSync, nowMs: number = Date.now()) {
       const bidTime = new Date(nextAutoMs).toISOString();
       const newNextMs = nextAutoMs + AUTO_BID_INTERVAL_MS;
 
-      db.prepare(`
-        INSERT INTO ec_bids (id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at)
-        VALUES (?, ?, 'AUTO-BOT', ?, ?, ?, 1, ?)
-      `).run(
+      await db.run(
+        `INSERT INTO ec_bids (id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at)
+         VALUES (?, ?, 'AUTO-BOT', ?, ?, ?, 1, ?)`,
         `bid-auto-${crypto.randomBytes(5).toString('hex')}`,
         auc.id,
         curCurrency,
@@ -408,20 +449,24 @@ export function tickAuctions(db: DatabaseSync, nowMs: number = Date.now()) {
         bidTime
       );
 
-      db.prepare(`
-        UPDATE ec_auctions
-        SET highest_bid_currency = ?, highest_bid_amount = ?, highest_bid_formative_eq = ?, highest_bidder = 'AUTO-BOT', next_auto_bid_at = ?
-        WHERE id = ?
-      `).run(curCurrency, newAmount, newFormEq, new Date(newNextMs).toISOString(), auc.id);
+      await db.run(
+        `UPDATE ec_auctions
+         SET highest_bid_currency = ?, highest_bid_amount = ?, highest_bid_formative_eq = ?, highest_bidder = 'AUTO-BOT', next_auto_bid_at = ?
+         WHERE id = ?`,
+        curCurrency,
+        newAmount,
+        newFormEq,
+        new Date(newNextMs).toISOString(),
+        auc.id
+      );
 
       curAmount = newAmount;
       curFormEq = newFormEq;
       nextAutoMs = newNextMs;
     }
 
-    // Auto-close auction when 10-minute timer expires
     if (nowMs >= endsMs) {
-      const res = settleAuction(db, auc.id);
+      const res = await settleAuction(db, auc.id);
       if (res.ok) settledIds.push(auc.id);
     }
   }
@@ -429,39 +474,35 @@ export function tickAuctions(db: DatabaseSync, nowMs: number = Date.now()) {
   return settledIds;
 }
 
-export function settleAuction(db: DatabaseSync, auctionId: string) {
-  const auction = db.prepare('SELECT * FROM ec_auctions WHERE id = ?').get(auctionId) as
-    | {
-        id: string;
-        teacher_account_number: string;
-        ec_type: EcType;
-        quantity: number;
-        status: string;
-      }
-    | undefined;
+export async function settleAuction(dbOrClient: DbClient | DatabaseSync, auctionId: string) {
+  const db = asDbClient(dbOrClient);
+  const auction = await db.get<{
+    id: string;
+    teacher_account_number: string;
+    ec_type: EcType;
+    quantity: number;
+    status: string;
+  }>('SELECT * FROM ec_auctions WHERE id = ?', auctionId);
 
   if (!auction) return { ok: false as const, error: 'Auction not found.' };
   if (auction.status !== 'open') return { ok: false as const, error: 'Auction is already closed.' };
 
   const now = new Date().toISOString();
-  const allBids = db
-    .prepare('SELECT * FROM ec_bids WHERE auction_id = ? ORDER BY formative_equivalent DESC, created_at ASC')
-    .all(auctionId) as Array<{
-      id: string;
-      account_number: string;
-      currency_code: CurrencyCode;
-      amount: number;
-      formative_equivalent: number;
-      is_automated: number;
-      created_at: string;
-    }>;
+  const allBids = await db.all<{
+    id: string;
+    account_number: string;
+    currency_code: CurrencyCode;
+    amount: number;
+    formative_equivalent: number;
+    is_automated: number;
+    created_at: string;
+  }>('SELECT * FROM ec_bids WHERE auction_id = ? ORDER BY formative_equivalent DESC, created_at ASC', auctionId);
 
   if (allBids.length === 0) {
-    db.prepare("UPDATE ec_auctions SET status = 'cancelled', settled_at = ? WHERE id = ?").run(now, auctionId);
+    await db.run("UPDATE ec_auctions SET status = 'cancelled', settled_at = ? WHERE id = ?", now, auctionId);
     return { ok: true as const, status: 'cancelled' as const, message: 'No bids placed — auction closed.' };
   }
 
-  // Closing price = average of the highest 3 bids (or all bids if fewer than 3)
   const top3ForPrice = allBids.slice(0, 3);
   const closingPriceFormative =
     Math.round(
@@ -469,12 +510,10 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
     ) / 10000;
   const retailPriceFormative = Math.round(closingPriceFormative * STORE_RETAIL_MARKUP * 10000) / 10000;
 
-  const rates = getCurrencyRates(db);
+  const rates = await getCurrencyRates(db);
   const phiRate = getRateFor(rates, 'phi');
   const retailCostPhi = Math.max(1, Math.round(retailPriceFormative * phiRate));
 
-  // Assign top 3 podium slots: 1st = up to 5, 2nd = up to 4, 3rd = up to 3 (12 EC pool total)
-  // Human bidders hold at most 1 podium slot (their highest bid); automated bids send max allotment to store
   const seenHumans = new Set<string>();
   let storeExtraStock = 0;
   const winners: Array<{
@@ -502,7 +541,6 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
     const bid = podiumCandidates[i];
 
     if (!bid || bid.is_automated === 1) {
-      // Unfilled slot OR automated bid win -> full allotment goes straight to store inventory
       storeExtraStock += maxAllotment;
       if (bid?.is_automated === 1) {
         winners.push({
@@ -516,32 +554,32 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
       continue;
     }
 
-    // Human winner: obligated to purchase 1 EC point immediately at closing price
     const curCode = bid.currency_code;
     const unitCostInBidCurrency = round2(closingPriceFormative * getRateFor(rates, curCode));
-    const holdings = ensureUserHoldings(db, bid.account_number);
+    const holdings = await ensureUserHoldings(db, bid.account_number);
     const purchased = auction.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
     const cap = auction.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
 
     let mandatoryBought = 0;
     if (purchased + 1 <= cap) {
-      const deb = debitWallet(db, bid.account_number, curCode, unitCostInBidCurrency);
+      const deb = await debitWallet(db, bid.account_number, curCode, unitCostInBidCurrency);
       if (deb.ok) {
         mandatoryBought = 1;
         if (auction.ec_type === 'formative') {
-          db.prepare(
-            'UPDATE user_ec_holdings SET formative_held = formative_held + 1, formative_purchased = formative_purchased + 1 WHERE account_number = ?'
-          ).run(bid.account_number);
+          await db.run(
+            'UPDATE user_ec_holdings SET formative_held = formative_held + 1, formative_purchased = formative_purchased + 1 WHERE account_number = ?',
+            bid.account_number
+          );
         } else {
-          db.prepare(
-            'UPDATE user_ec_holdings SET summative_held = summative_held + 1, summative_purchased = summative_purchased + 1 WHERE account_number = ?'
-          ).run(bid.account_number);
+          await db.run(
+            'UPDATE user_ec_holdings SET summative_held = summative_held + 1, summative_purchased = summative_purchased + 1 WHERE account_number = ?',
+            bid.account_number
+          );
         }
         const sym = CURRENCY_BY_CODE[curCode].symbol;
-        db.prepare(`
-          INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-          VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)
-        `).run(
+        await db.run(
+          `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+           VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)`,
           `pt-${crypto.randomBytes(6).toString('hex')}`,
           bid.account_number,
           curCode,
@@ -550,7 +588,6 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
           now
         );
       } else {
-        // Fallback: if wallet cannot cover even 1, release slot to store
         storeExtraStock += maxAllotment;
       }
     } else {
@@ -558,10 +595,9 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
     }
 
     if (mandatoryBought === 1) {
-      db.prepare(`
-        INSERT INTO ec_auction_allotments (id, auction_id, account_number, ec_type, rank, max_allotment, purchased_count, unit_price_formative, default_currency, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'open', ?)
-      `).run(
+      await db.run(
+        `INSERT INTO ec_auction_allotments (id, auction_id, account_number, ec_type, rank, max_allotment, purchased_count, unit_price_formative, default_currency, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'open', ?)`,
         `allot-${crypto.randomBytes(5).toString('hex')}`,
         auctionId,
         bid.account_number,
@@ -582,14 +618,12 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
     }
   }
 
-  // Create Classroom Store item with remaining overflow + 20 base points at +25% retail markup
   const totalStoreStock = STORE_BASE_EC_STOCK + storeExtraStock;
   const storeItemId = `item-ec-${crypto.randomBytes(5).toString('hex')}`;
   const label = auction.ec_type === 'formative' ? 'Formative' : 'Summative';
-  db.prepare(`
-    INSERT INTO store_items (id, teacher_account_number, title, description, cost_points, stock, active, ec_type, auction_cycle_id, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-  `).run(
+  await db.run(
+    `INSERT INTO store_items (id, teacher_account_number, title, description, cost_points, stock, active, ec_type, auction_cycle_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     storeItemId,
     auction.teacher_account_number,
     `${label} Extra Credit Point (Auction Retail)`,
@@ -601,42 +635,47 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
     now
   );
 
-  // Close auction
-  db.prepare(`
-    UPDATE ec_auctions
-    SET status = 'settled', closing_price_formative = ?, retail_price_formative = ?, store_item_id = ?, next_auto_bid_at = NULL, settled_at = ?
-    WHERE id = ?
-  `).run(closingPriceFormative, retailPriceFormative, storeItemId, now, auctionId);
+  await db.run(
+    `UPDATE ec_auctions
+     SET status = 'settled', closing_price_formative = ?, retail_price_formative = ?, store_item_id = ?, next_auto_bid_at = NULL, settled_at = ?
+     WHERE id = ?`,
+    closingPriceFormative,
+    retailPriceFormative,
+    storeItemId,
+    now,
+    auctionId
+  );
 
-  // Update currency rate from the top winning bid if Formative auction
   const topBid = allBids[0];
   if (auction.ec_type === 'formative' && topBid) {
-    const curRate = db
-      .prepare('SELECT rate_per_formative FROM currency_rates WHERE currency_code = ?')
-      .get(topBid.currency_code) as { rate_per_formative: number };
+    const curRate = (await db.get<{ rate_per_formative: number }>(
+      'SELECT rate_per_formative FROM currency_rates WHERE currency_code = ?',
+      topBid.currency_code
+    ))!;
     const nextRate = Math.max(1, round2(topBid.amount * 0.7 + curRate.rate_per_formative * 0.3));
-    db.prepare('UPDATE currency_rates SET rate_per_formative = ?, updated_at = ? WHERE currency_code = ?').run(
+    await db.run(
+      'UPDATE currency_rates SET rate_per_formative = ?, updated_at = ? WHERE currency_code = ?',
       nextRate,
       now,
       topBid.currency_code
     );
   }
 
-  // Record market price history
-  const curEc = db
-    .prepare('SELECT base_formative_units, market_multiplier FROM ec_market_state WHERE ec_type = ?')
-    .get(auction.ec_type) as { base_formative_units: number; market_multiplier: number };
+  const curEc = (await db.get<{ base_formative_units: number; market_multiplier: number }>(
+    'SELECT base_formative_units, market_multiplier FROM ec_market_state WHERE ec_type = ?',
+    auction.ec_type
+  ))!;
   const bump = auction.ec_type === 'formative' ? 1.02 : 1.03;
   const nextMult = Math.min(5.0, Math.round(curEc.market_multiplier * bump * 10000) / 10000);
-  db.prepare('UPDATE ec_market_state SET market_multiplier = ?, updated_at = ? WHERE ec_type = ?').run(
+  await db.run(
+    'UPDATE ec_market_state SET market_multiplier = ?, updated_at = ? WHERE ec_type = ?',
     nextMult,
     now,
     auction.ec_type
   );
-  db.prepare(`
-    INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(
+  await db.run(
+    `INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
     `hist-${crypto.randomBytes(6).toString('hex')}`,
     auction.ec_type,
     Math.round(closingPriceFormative * 100) / 100,
@@ -656,32 +695,29 @@ export function settleAuction(db: DatabaseSync, auctionId: string) {
   };
 }
 
-export function buyAuctionAllotment(
-  db: DatabaseSync,
+export async function buyAuctionAllotment(
+  dbOrClient: DbClient | DatabaseSync,
   allotmentId: string,
   accountNumber: string,
   quantity: number,
   currencyCode: CurrencyCode
 ) {
+  const db = asDbClient(dbOrClient);
   const qty = Math.floor(quantity);
   if (!Number.isFinite(qty) || qty < 1) {
     return { ok: false as const, error: 'Enter a whole number of extra credit points (1 or more).' };
   }
 
-  const allot = db
-    .prepare('SELECT * FROM ec_auction_allotments WHERE id = ? AND account_number = ?')
-    .get(allotmentId, accountNumber) as
-    | {
-        id: string;
-        auction_id: string;
-        ec_type: EcType;
-        rank: number;
-        max_allotment: number;
-        purchased_count: number;
-        unit_price_formative: number;
-        status: string;
-      }
-    | undefined;
+  const allot = await db.get<{
+    id: string;
+    auction_id: string;
+    ec_type: EcType;
+    rank: number;
+    max_allotment: number;
+    purchased_count: number;
+    unit_price_formative: number;
+    status: string;
+  }>('SELECT * FROM ec_auction_allotments WHERE id = ? AND account_number = ?', allotmentId, accountNumber);
 
   if (!allot || allot.status !== 'open') {
     return { ok: false as const, error: 'Allotment is closed or not found.' };
@@ -692,41 +728,47 @@ export function buyAuctionAllotment(
     return { ok: false as const, error: `You can buy at most ${remaining} more point(s) from this allotment.` };
   }
 
-  const holdings = ensureUserHoldings(db, accountNumber);
+  const holdings = await ensureUserHoldings(db, accountNumber);
   const purchased = allot.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
   const cap = allot.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
   if (purchased + qty > cap) {
     return { ok: false as const, error: `This would exceed your ${allot.ec_type} limit (${cap}).` };
   }
 
-  const rates = getCurrencyRates(db);
+  const rates = await getCurrencyRates(db);
   const totalCost = round2(allot.unit_price_formative * qty * getRateFor(rates, currencyCode));
-  const deb = debitWallet(db, accountNumber, currencyCode, totalCost);
+  const deb = await debitWallet(db, accountNumber, currencyCode, totalCost);
   if (!deb.ok) return { ok: false as const, error: deb.error };
 
   if (allot.ec_type === 'formative') {
-    db.prepare(
-      'UPDATE user_ec_holdings SET formative_held = formative_held + ?, formative_purchased = formative_purchased + ? WHERE account_number = ?'
-    ).run(qty, qty, accountNumber);
+    await db.run(
+      'UPDATE user_ec_holdings SET formative_held = formative_held + ?, formative_purchased = formative_purchased + ? WHERE account_number = ?',
+      qty,
+      qty,
+      accountNumber
+    );
   } else {
-    db.prepare(
-      'UPDATE user_ec_holdings SET summative_held = summative_held + ?, summative_purchased = summative_purchased + ? WHERE account_number = ?'
-    ).run(qty, qty, accountNumber);
+    await db.run(
+      'UPDATE user_ec_holdings SET summative_held = summative_held + ?, summative_purchased = summative_purchased + ? WHERE account_number = ?',
+      qty,
+      qty,
+      accountNumber
+    );
   }
 
   const nextPurchased = allot.purchased_count + qty;
   const nextStatus = nextPurchased >= allot.max_allotment ? 'completed' : 'open';
-  db.prepare('UPDATE ec_auction_allotments SET purchased_count = ?, status = ? WHERE id = ?').run(
+  await db.run(
+    'UPDATE ec_auction_allotments SET purchased_count = ?, status = ? WHERE id = ?',
     nextPurchased,
     nextStatus,
     allot.id
   );
 
   const sym = CURRENCY_BY_CODE[currencyCode].symbol;
-  db.prepare(`
-    INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-    VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)
-  `).run(
+  await db.run(
+    `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+     VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)`,
     `pt-${crypto.randomBytes(6).toString('hex')}`,
     accountNumber,
     currencyCode,
@@ -741,41 +783,40 @@ export function buyAuctionAllotment(
     totalCost,
     currencyCode,
     remaining: allot.max_allotment - nextPurchased,
-    wallets: getWallets(db, accountNumber),
-    holdings: ensureUserHoldings(db, accountNumber),
+    wallets: await getWallets(db, accountNumber),
+    holdings: await ensureUserHoldings(db, accountNumber),
   };
 }
 
-export function finishAuctionAllotment(
-  db: DatabaseSync,
+export async function finishAuctionAllotment(
+  dbOrClient: DbClient | DatabaseSync,
   allotmentId: string,
   accountNumber: string
 ) {
-  const allot = db
-    .prepare('SELECT * FROM ec_auction_allotments WHERE id = ? AND account_number = ?')
-    .get(allotmentId, accountNumber) as
-    | {
-        id: string;
-        auction_id: string;
-        max_allotment: number;
-        purchased_count: number;
-        status: string;
-      }
-    | undefined;
+  const db = asDbClient(dbOrClient);
+  const allot = await db.get<{
+    id: string;
+    auction_id: string;
+    max_allotment: number;
+    purchased_count: number;
+    status: string;
+  }>('SELECT * FROM ec_auction_allotments WHERE id = ? AND account_number = ?', allotmentId, accountNumber);
 
   if (!allot || allot.status !== 'open') {
     return { ok: false as const, error: 'Allotment is already closed.' };
   }
 
   const unused = Math.max(0, allot.max_allotment - allot.purchased_count);
-  db.prepare("UPDATE ec_auction_allotments SET status = 'completed' WHERE id = ?").run(allot.id);
+  await db.run("UPDATE ec_auction_allotments SET status = 'completed' WHERE id = ?", allot.id);
 
   if (unused > 0) {
-    const auc = db.prepare('SELECT store_item_id FROM ec_auctions WHERE id = ?').get(allot.auction_id) as
-      | { store_item_id: string | null }
-      | undefined;
+    const auc = await db.get<{ store_item_id: string | null }>(
+      'SELECT store_item_id FROM ec_auctions WHERE id = ?',
+      allot.auction_id
+    );
     if (auc?.store_item_id) {
-      db.prepare('UPDATE store_items SET stock = stock + ? WHERE id = ? AND stock IS NOT NULL').run(
+      await db.run(
+        'UPDATE store_items SET stock = stock + ? WHERE id = ? AND stock IS NOT NULL',
         unused,
         auc.store_item_id
       );

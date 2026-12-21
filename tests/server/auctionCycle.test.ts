@@ -115,7 +115,7 @@ describe('Extra Credit 10-Min Auction Cycle, 30s +5% Auto-Bid, Allotments & Stor
     const nextAutoAt = new Date((bid1.json!.auction as { next_auto_bid_at: string }).next_auto_bid_at).getTime();
 
     // 4. Advance clock by exactly 31s -> automated +5% bid (φ105 = 2.1 formative) must fire!
-    tickAuctions(db, nextAutoAt + 1000);
+    await tickAuctions(db, nextAutoAt + 1000);
     const autoRow = db.prepare('SELECT highest_bidder, highest_bid_amount, highest_bid_formative_eq FROM ec_auctions WHERE id = ?').get(auc.id) as {
       highest_bidder: string;
       highest_bid_amount: number;

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { createPostgresClient, wrapSqliteDb, type DbClient } from './dbAdapter';
 
 const requireNode = createRequire(import.meta.url);
 const { DatabaseSync: DatabaseSyncCtor } = requireNode('node:sqlite') as typeof import('node:sqlite');
@@ -218,18 +219,98 @@ export function generateSessionToken(): string {
 
 export function createDatabase(dbPath?: string): DatabaseSync {
   const resolved = dbPath ?? process.env.DB_PATH ?? path.join(process.cwd(), 'data', 'platform.sqlite');
-  if (resolved !== ':memory:') {
+  const isFile = resolved !== ':memory:';
+  const existedBeforeOpen = isFile && fs.existsSync(resolved) && fs.statSync(resolved).size > 0;
+  if (isFile) {
     fs.mkdirSync(path.dirname(resolved), { recursive: true });
   }
   const db = new DatabaseSyncCtor(resolved);
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
-  if (resolved !== ':memory:') {
+  if (isFile) {
     db.exec('PRAGMA journal_mode = WAL;');
   }
+  if (existedBeforeOpen) {
+    const check = db.prepare('PRAGMA quick_check').get() as { quick_check?: string } | undefined;
+    if (check?.quick_check !== 'ok') {
+      throw new Error(`Database integrity check failed for ${resolved}: ${check?.quick_check ?? 'unknown'}`);
+    }
+  }
   initSchema(db);
-  migrateSchema(db);
+  migrateSchema(db, existedBeforeOpen ? resolved : null);
   seedDefaults(db);
   return db;
+}
+
+/** Flush WAL changes back to the main SQLite file and close cleanly. */
+export function closeDatabase(db: DatabaseSync): void {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // In-memory or read-only databases may not support WAL checkpointing
+  }
+  db.close();
+}
+
+export function resolveDatabasePath(dbPath?: string): string {
+  return dbPath ?? process.env.DB_PATH ?? path.join(process.cwd(), 'data', 'platform.sqlite');
+}
+
+export async function createDatabaseClient(options: { dbPath?: string; databaseUrl?: string } = {}): Promise<DbClient> {
+  const databaseUrl = (options.databaseUrl ?? process.env.DATABASE_URL ?? '').trim();
+  if (databaseUrl) {
+    const client = await createPostgresClient(databaseUrl);
+    await initPostgresSchema(client);
+    await seedDefaultsAsync(client);
+    return client;
+  }
+  const sqlite = createDatabase(options.dbPath);
+  return wrapSqliteDb(sqlite);
+}
+
+function backupDatabaseBeforeMigration(db: DatabaseSync, dbPath: string): string | null {
+  if (dbPath === ':memory:' || !fs.existsSync(dbPath)) return null;
+  const dir = path.dirname(dbPath);
+  const base = path.basename(dbPath, path.extname(dbPath));
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupPath = path.join(dir, `${base}.backup-${stamp}.sqlite`);
+  const escaped = backupPath.replace(/'/g, "''");
+  db.exec(`VACUUM INTO '${escaped}';`);
+  try {
+    const prefix = `${base}.backup-`;
+    const backups = fs
+      .readdirSync(dir)
+      .filter((f) => f.startsWith(prefix) && f.endsWith('.sqlite'))
+      .sort();
+    while (backups.length > 10) {
+      const oldest = backups.shift();
+      if (oldest) fs.unlinkSync(path.join(dir, oldest));
+    }
+  } catch {
+    // Non-fatal backup pruning error
+  }
+  return backupPath;
+}
+
+function runTableRebuild(db: DatabaseSync, sql: string): void {
+  // SQLite ignores PRAGMA foreign_keys changes inside an active transaction.
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(sql);
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback errors if SQLite already rolled back
+      }
+      throw err;
+    }
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
 }
 
 function initSchema(db: DatabaseSync) {
@@ -450,39 +531,8 @@ function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
   return rows.some((r) => r.name === column);
 }
 
-/** Safe additive migrations for existing SQLite databases. */
-function migrateSchema(db: DatabaseSync) {
-  if (!hasColumn(db, 'point_transactions', 'currency_code')) {
-    db.exec("ALTER TABLE point_transactions ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'phi';");
-  }
-  if (!hasColumn(db, 'store_redemptions', 'currency_code')) {
-    db.exec("ALTER TABLE store_redemptions ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'phi';");
-  }
-  if (!hasColumn(db, 'store_redemptions', 'paid_amount')) {
-    db.exec('ALTER TABLE store_redemptions ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0;');
-  }
-  if (!hasColumn(db, 'store_items', 'ec_type')) {
-    db.exec('ALTER TABLE store_items ADD COLUMN ec_type TEXT;');
-  }
-  if (!hasColumn(db, 'store_items', 'auction_cycle_id')) {
-    db.exec('ALTER TABLE store_items ADD COLUMN auction_cycle_id TEXT;');
-  }
-  if (!hasColumn(db, 'ec_auctions', 'next_auto_bid_at')) {
-    db.exec('ALTER TABLE ec_auctions ADD COLUMN next_auto_bid_at TEXT;');
-  }
-  if (!hasColumn(db, 'ec_auctions', 'closing_price_formative')) {
-    db.exec('ALTER TABLE ec_auctions ADD COLUMN closing_price_formative REAL;');
-  }
-  if (!hasColumn(db, 'ec_auctions', 'retail_price_formative')) {
-    db.exec('ALTER TABLE ec_auctions ADD COLUMN retail_price_formative REAL;');
-  }
-  if (!hasColumn(db, 'ec_auctions', 'store_item_id')) {
-    db.exec('ALTER TABLE ec_auctions ADD COLUMN store_item_id TEXT;');
-  }
-  if (!hasColumn(db, 'ec_bids', 'is_automated')) {
-    db.exec('ALTER TABLE ec_bids ADD COLUMN is_automated INTEGER NOT NULL DEFAULT 0;');
-  }
-  // Ensure existing tables allow 'omega' in currency_code CHECK constraint (safe rebuild)
+/** Safe additive, atomic migrations for existing SQLite databases. */
+function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
   const getTableSql = (tableName: string): string => {
     const row = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -490,9 +540,41 @@ function migrateSchema(db: DatabaseSync) {
     return row?.sql ?? '';
   };
 
-  if (!getTableSql('user_wallets').includes("'sigma'")) {
-    db.exec('PRAGMA foreign_keys = OFF;');
-    db.exec(`
+  const missingColumns: Array<{ table: string; column: string; sql: string }> = [
+    { table: 'point_transactions', column: 'currency_code', sql: "ALTER TABLE point_transactions ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'phi';" },
+    { table: 'store_redemptions', column: 'currency_code', sql: "ALTER TABLE store_redemptions ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'phi';" },
+    { table: 'store_redemptions', column: 'paid_amount', sql: 'ALTER TABLE store_redemptions ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0;' },
+    { table: 'store_items', column: 'ec_type', sql: 'ALTER TABLE store_items ADD COLUMN ec_type TEXT;' },
+    { table: 'store_items', column: 'auction_cycle_id', sql: 'ALTER TABLE store_items ADD COLUMN auction_cycle_id TEXT;' },
+    { table: 'ec_auctions', column: 'next_auto_bid_at', sql: 'ALTER TABLE ec_auctions ADD COLUMN next_auto_bid_at TEXT;' },
+    { table: 'ec_auctions', column: 'closing_price_formative', sql: 'ALTER TABLE ec_auctions ADD COLUMN closing_price_formative REAL;' },
+    { table: 'ec_auctions', column: 'retail_price_formative', sql: 'ALTER TABLE ec_auctions ADD COLUMN retail_price_formative REAL;' },
+    { table: 'ec_auctions', column: 'store_item_id', sql: 'ALTER TABLE ec_auctions ADD COLUMN store_item_id TEXT;' },
+    { table: 'ec_bids', column: 'is_automated', sql: 'ALTER TABLE ec_bids ADD COLUMN is_automated INTEGER NOT NULL DEFAULT 0;' },
+  ].filter((m) => !hasColumn(db, m.table, m.column));
+
+  const needsWalletRebuild = !getTableSql('user_wallets').includes("'sigma'");
+  const needsRatesRebuild = !getTableSql('currency_rates').includes("'sigma'");
+  const fkInfo = db.prepare('PRAGMA foreign_key_list(ec_bids)').all() as Array<{ table: string }>;
+  const needsBidsRebuild = fkInfo.some((f) => f.table === 'users') || !getTableSql('ec_bids').includes("'sigma'");
+
+  const anyMigrationNeeded =
+    missingColumns.length > 0 || needsWalletRebuild || needsRatesRebuild || needsBidsRebuild;
+
+  if (anyMigrationNeeded && existingFilePath) {
+    const backupPath = backupDatabaseBeforeMigration(db, existingFilePath);
+    if (backupPath) {
+      console.log(`Created pre-migration database backup: ${backupPath}`);
+    }
+  }
+
+  for (const m of missingColumns) {
+    db.exec(m.sql);
+  }
+
+  // Ensure existing tables allow 'sigma' in currency_code CHECK constraint (atomic rebuild)
+  if (needsWalletRebuild) {
+    runTableRebuild(db, `
       CREATE TABLE user_wallets_new (
         account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
         currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
@@ -504,12 +586,10 @@ function migrateSchema(db: DatabaseSync) {
       DROP TABLE user_wallets;
       ALTER TABLE user_wallets_new RENAME TO user_wallets;
     `);
-    db.exec('PRAGMA foreign_keys = ON;');
   }
 
-  if (!getTableSql('currency_rates').includes("'sigma'")) {
-    db.exec('PRAGMA foreign_keys = OFF;');
-    db.exec(`
+  if (needsRatesRebuild) {
+    runTableRebuild(db, `
       CREATE TABLE currency_rates_new (
         currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
         app_id TEXT NOT NULL,
@@ -523,14 +603,11 @@ function migrateSchema(db: DatabaseSync) {
       DROP TABLE currency_rates;
       ALTER TABLE currency_rates_new RENAME TO currency_rates;
     `);
-    db.exec('PRAGMA foreign_keys = ON;');
   }
 
   // Ensure existing ec_bids tables without FK conflict allow AUTO-BOT and include 'sigma'
-  const fkInfo = db.prepare('PRAGMA foreign_key_list(ec_bids)').all() as Array<{ table: string }>;
-  if (fkInfo.some((f) => f.table === 'users') || !getTableSql('ec_bids').includes("'sigma'")) {
-    db.exec('PRAGMA foreign_keys = OFF;');
-    db.exec(`
+  if (needsBidsRebuild) {
+    runTableRebuild(db, `
       CREATE TABLE ec_bids_new (
         id TEXT PRIMARY KEY,
         auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
@@ -546,17 +623,17 @@ function migrateSchema(db: DatabaseSync) {
       DROP TABLE ec_bids;
       ALTER TABLE ec_bids_new RENAME TO ec_bids;
     `);
-    db.exec('PRAGMA foreign_keys = ON;');
   }
 }
 
 function seedDefaults(db: DatabaseSync) {
   const now = new Date().toISOString();
 
-  // Seed default point rules (INSERT OR IGNORE keeps admin edits intact)
+  // Seed default point rules (ON CONFLICT DO NOTHING keeps admin edits intact)
   const insertRule = db.prepare(`
-    INSERT OR IGNORE INTO point_rules (rule_key, app_id, label, description, points)
+    INSERT INTO point_rules (rule_key, app_id, label, description, points)
     VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (rule_key) DO NOTHING
   `);
   for (const r of DEFAULT_POINT_RULES) {
     insertRule.run(r.rule_key, r.app_id, r.label, r.description, r.points);
@@ -564,30 +641,36 @@ function seedDefaults(db: DatabaseSync) {
 
   // Seed Greek-letter currencies & initial exchange rates per 1 Formative EC point
   const insertCurrency = db.prepare(`
-    INSERT OR IGNORE INTO currency_rates (currency_code, app_id, name, symbol, rate_per_formative, updated_at)
+    INSERT INTO currency_rates (currency_code, app_id, name, symbol, rate_per_formative, updated_at)
     VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (currency_code) DO NOTHING
   `);
   for (const c of APP_CURRENCIES) {
     insertCurrency.run(c.code, c.appId, c.name, c.symbol, c.initialRatePerFormative, now);
   }
 
-  // Backfill missing currency wallets (e.g., omega) for any existing users
+  // Backfill missing currency wallets for any existing users
   db.exec(`
-    INSERT OR IGNORE INTO user_wallets (account_number, currency_code, balance)
+    INSERT INTO user_wallets (account_number, currency_code, balance)
     SELECT u.account_number, cr.currency_code, 0
     FROM users u
-    CROSS JOIN currency_rates cr;
+    CROSS JOIN currency_rates cr
+    WHERE NOT EXISTS (
+      SELECT 1 FROM user_wallets w
+      WHERE w.account_number = u.account_number AND w.currency_code = cr.currency_code
+    );
   `);
 
   // Seed Extra Credit market state (Formative = 1.0 unit, Summative = 4.0 units)
   const insertEc = db.prepare(`
-    INSERT OR IGNORE INTO ec_market_state (ec_type, base_formative_units, market_multiplier, total_sold, updated_at)
+    INSERT INTO ec_market_state (ec_type, base_formative_units, market_multiplier, total_sold, updated_at)
     VALUES (?, ?, 1.0, 0, ?)
+    ON CONFLICT (ec_type) DO NOTHING
   `);
   insertEc.run('formative', 1.0, now);
   insertEc.run('summative', 4.0, now);
 
-  const histCount = (db.prepare('SELECT COUNT(*) as c FROM ec_price_history').get() as { c: number }).c;
+  const histCount = Number((db.prepare('SELECT COUNT(*) as c FROM ec_price_history').get() as { c: number | string }).c);
   if (histCount === 0) {
     const insHist = db.prepare(`
       INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
@@ -598,8 +681,8 @@ function seedDefaults(db: DatabaseSync) {
   }
 
   // Seed default Admin (900001 / Admin2026) and Teacher (800001 / Teach2026) if no users exist
-  const countRow = db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number };
-  if (countRow.c === 0) {
+  const countRow = db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number | string };
+  if (Number(countRow.c) === 0) {
     const insertUser = db.prepare(`
       INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, 0, ?, ?)
@@ -607,7 +690,6 @@ function seedDefaults(db: DatabaseSync) {
     insertUser.run('900001', 'admin', hashPassword('Admin2026'), 'Admin2026', null, 'system', now);
     insertUser.run('800001', 'teacher', hashPassword('Teach2026'), 'Teach2026', null, '900001', now);
 
-    // Starter class for Teacher 800001 with all 4 apps enabled
     db.prepare(`
       INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at)
       VALUES (?, ?, ?, ?, ?)
@@ -619,7 +701,6 @@ function seedDefaults(db: DatabaseSync) {
       now
     );
 
-    // Two sample classroom store items
     const insertItem = db.prepare(`
       INSERT INTO store_items (id, teacher_account_number, title, description, cost_points, stock, active, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 1, ?)
@@ -627,7 +708,6 @@ function seedDefaults(db: DatabaseSync) {
     insertItem.run('item-hw-pass', '800001', 'Homework Late Pass', 'Turn in one practice assignment 24 hours late with zero penalty.', 100, null, now);
     insertItem.run('item-music-pass', '800001', 'Headphone Day Pass', 'Listen to music during independent Paper Audit Log work time.', 50, 20, now);
 
-    // Seed starter open auctions for Teacher 800001 (10-minute window, 12 EC points pool)
     const endsAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
     const insAuction = db.prepare(`
       INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at, ends_at)
@@ -638,12 +718,379 @@ function seedDefaults(db: DatabaseSync) {
   }
 }
 
-export function generateUniqueNumericAccount(
-  db: DatabaseSync,
+async function initPostgresSchema(db: DbClient): Promise<void> {
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      account_number TEXT PRIMARY KEY,
+      role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student')),
+      password_hash TEXT NOT NULL,
+      initial_password TEXT,
+      class_id TEXT,
+      platform_points INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      password_changed_at TEXT,
+      last_login_at TEXT,
+      login_count INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS classes (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      enabled_apps_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_app_overrides (
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      app_id TEXT NOT NULL,
+      enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+      PRIMARY KEY (account_number, app_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS point_rules (
+      rule_key TEXT PRIMARY KEY,
+      app_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      description TEXT NOT NULL,
+      points INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS point_transactions (
+      id TEXT PRIMARY KEY,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      app_id TEXT NOT NULL,
+      rule_key TEXT,
+      currency_code TEXT NOT NULL DEFAULT 'phi',
+      delta_points DOUBLE PRECISION NOT NULL,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS app_progress (
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      app_id TEXT NOT NULL,
+      state_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (account_number, app_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS store_items (
+      id TEXT PRIMARY KEY,
+      teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      cost_points INTEGER NOT NULL CHECK (cost_points >= 1),
+      stock INTEGER,
+      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+      ec_type TEXT,
+      auction_cycle_id TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS store_redemptions (
+      id TEXT PRIMARY KEY,
+      item_id TEXT NOT NULL,
+      item_title TEXT NOT NULL,
+      cost_points INTEGER NOT NULL,
+      currency_code TEXT NOT NULL DEFAULT 'phi',
+      paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+      student_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      teacher_account_number TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'fulfilled', 'cancelled')),
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS user_wallets (
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
+      balance DOUBLE PRECISION NOT NULL DEFAULT 0,
+      PRIMARY KEY (account_number, currency_code)
+    );
+
+    CREATE TABLE IF NOT EXISTS currency_rates (
+      currency_code TEXT PRIMARY KEY CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
+      app_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      rate_per_formative DOUBLE PRECISION NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_market_state (
+      ec_type TEXT PRIMARY KEY CHECK (ec_type IN ('formative', 'summative')),
+      base_formative_units DOUBLE PRECISION NOT NULL,
+      market_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+      total_sold INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_price_history (
+      id TEXT PRIMARY KEY,
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      formative_value DOUBLE PRECISION NOT NULL,
+      event_label TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_ec_holdings (
+      account_number TEXT PRIMARY KEY REFERENCES users(account_number) ON DELETE CASCADE,
+      formative_held INTEGER NOT NULL DEFAULT 0,
+      summative_held INTEGER NOT NULL DEFAULT 0,
+      formative_purchased INTEGER NOT NULL DEFAULT 0,
+      summative_purchased INTEGER NOT NULL DEFAULT 0,
+      formative_cap INTEGER NOT NULL DEFAULT 100,
+      summative_cap INTEGER NOT NULL DEFAULT 20,
+      trophies INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_auctions (
+      id TEXT PRIMARY KEY,
+      teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      quantity INTEGER NOT NULL DEFAULT 12,
+      status TEXT NOT NULL CHECK (status IN ('open', 'settled', 'cancelled')),
+      highest_bid_currency TEXT,
+      highest_bid_amount DOUBLE PRECISION,
+      highest_bid_formative_eq DOUBLE PRECISION,
+      highest_bidder TEXT,
+      next_auto_bid_at TEXT,
+      closing_price_formative DOUBLE PRECISION,
+      retail_price_formative DOUBLE PRECISION,
+      store_item_id TEXT,
+      created_at TEXT NOT NULL,
+      ends_at TEXT,
+      settled_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_bids (
+      id TEXT PRIMARY KEY,
+      auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
+      account_number TEXT NOT NULL,
+      currency_code TEXT NOT NULL CHECK (currency_code IN ('phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma')),
+      amount DOUBLE PRECISION NOT NULL,
+      formative_equivalent DOUBLE PRECISION NOT NULL,
+      is_automated INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_auction_allotments (
+      id TEXT PRIMARY KEY,
+      auction_id TEXT NOT NULL REFERENCES ec_auctions(id) ON DELETE CASCADE,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      rank INTEGER NOT NULL CHECK (rank IN (1, 2, 3)),
+      max_allotment INTEGER NOT NULL,
+      purchased_count INTEGER NOT NULL DEFAULT 0,
+      unit_price_formative DOUBLE PRECISION NOT NULL,
+      default_currency TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'completed')),
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ec_store_cycle_purchases (
+      auction_cycle_id TEXT NOT NULL,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      quantity_bought INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (auction_cycle_id, account_number)
+    );
+
+    CREATE TABLE IF NOT EXISTS pdf_submissions (
+      id TEXT PRIMARY KEY,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      app_id TEXT NOT NULL,
+      section_id TEXT NOT NULL,
+      section_title TEXT NOT NULL,
+      original_filename TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      pdf_data BYTEA NOT NULL,
+      student_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS submission_messages (
+      id TEXT PRIMARY KEY,
+      submission_id TEXT NOT NULL REFERENCES pdf_submissions(id) ON DELETE CASCADE,
+      sender_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      sender_role TEXT NOT NULL CHECK (sender_role IN ('student', 'teacher', 'admin')),
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+}
+
+async function seedDefaultsAsync(db: DbClient): Promise<void> {
+  const now = new Date().toISOString();
+
+  for (const r of DEFAULT_POINT_RULES) {
+    await db.run(
+      `INSERT INTO point_rules (rule_key, app_id, label, description, points)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (rule_key) DO NOTHING`,
+      r.rule_key,
+      r.app_id,
+      r.label,
+      r.description,
+      r.points
+    );
+  }
+
+  for (const c of APP_CURRENCIES) {
+    await db.run(
+      `INSERT INTO currency_rates (currency_code, app_id, name, symbol, rate_per_formative, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (currency_code) DO NOTHING`,
+      c.code,
+      c.appId,
+      c.name,
+      c.symbol,
+      c.initialRatePerFormative,
+      now
+    );
+  }
+
+  await db.exec(`
+    INSERT INTO user_wallets (account_number, currency_code, balance)
+    SELECT u.account_number, cr.currency_code, 0
+    FROM users u
+    CROSS JOIN currency_rates cr
+    WHERE NOT EXISTS (
+      SELECT 1 FROM user_wallets w
+      WHERE w.account_number = u.account_number AND w.currency_code = cr.currency_code
+    );
+  `);
+
+  await db.run(
+    `INSERT INTO ec_market_state (ec_type, base_formative_units, market_multiplier, total_sold, updated_at)
+     VALUES (?, ?, 1.0, 0, ?)
+     ON CONFLICT (ec_type) DO NOTHING`,
+    'formative',
+    1.0,
+    now
+  );
+  await db.run(
+    `INSERT INTO ec_market_state (ec_type, base_formative_units, market_multiplier, total_sold, updated_at)
+     VALUES (?, ?, 1.0, 0, ?)
+     ON CONFLICT (ec_type) DO NOTHING`,
+    'summative',
+    4.0,
+    now
+  );
+
+  const histRow = await db.get<{ c: number | string }>('SELECT COUNT(*) as c FROM ec_price_history');
+  if (Number(histRow?.c ?? 0) === 0) {
+    await db.run(
+      `INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      'hist-init-f',
+      'formative',
+      1.0,
+      'Opening Market',
+      now
+    );
+    await db.run(
+      `INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      'hist-init-s',
+      'summative',
+      4.0,
+      'Opening Market',
+      now
+    );
+  }
+
+  const countRow = await db.get<{ c: number | string }>('SELECT COUNT(*) as c FROM users');
+  if (Number(countRow?.c ?? 0) === 0) {
+    await db.run(
+      `INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      '900001',
+      'admin',
+      hashPassword('Admin2026'),
+      'Admin2026',
+      null,
+      'system',
+      now
+    );
+    await db.run(
+      `INSERT INTO users (account_number, role, password_hash, initial_password, class_id, platform_points, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      '800001',
+      'teacher',
+      hashPassword('Teach2026'),
+      'Teach2026',
+      null,
+      '900001',
+      now
+    );
+
+    await db.run(
+      `INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      'cls-starter-1',
+      'Period 1 — Financial Algebra',
+      '800001',
+      JSON.stringify(ALL_APP_IDS),
+      now
+    );
+
+    await db.run(
+      `INSERT INTO store_items (id, teacher_account_number, title, description, cost_points, stock, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+      'item-hw-pass',
+      '800001',
+      'Homework Late Pass',
+      'Turn in one practice assignment 24 hours late with zero penalty.',
+      100,
+      null,
+      now
+    );
+    await db.run(
+      `INSERT INTO store_items (id, teacher_account_number, title, description, cost_points, stock, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+      'item-music-pass',
+      '800001',
+      'Headphone Day Pass',
+      'Listen to music during independent Paper Audit Log work time.',
+      50,
+      20,
+      now
+    );
+
+    const endsAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    await db.run(
+      `INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at, ends_at)
+       VALUES (?, '800001', ?, 12, 'open', ?, ?)`,
+      'auc-starter-form',
+      'formative',
+      now,
+      endsAt
+    );
+    await db.run(
+      `INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at, ends_at)
+       VALUES (?, '800001', ?, 12, 'open', ?, ?)`,
+      'auc-starter-summ',
+      'summative',
+      now,
+      endsAt
+    );
+  }
+}
+
+export async function generateUniqueNumericAccount(
+  db: DbClient,
   options: { prefix?: string; sequential?: boolean; cursor?: { value: number } } = {}
-): string {
+): Promise<string> {
   const cleanPrefix = (options.prefix ?? '').replace(/\D/g, '').slice(0, 6);
-  const existsStmt = db.prepare('SELECT 1 FROM users WHERE account_number = ?');
 
   if (options.sequential) {
     const seqDigits = cleanPrefix.length > 0 ? Math.max(3, 6 - cleanPrefix.length) : 6;
@@ -654,7 +1101,8 @@ export function generateUniqueNumericAccount(
         ? `${cleanPrefix}${String(cur).padStart(seqDigits, '0')}`
         : String(cur);
       cur++;
-      if (!existsStmt.get(candidate)) {
+      const exists = await db.get('SELECT 1 FROM users WHERE account_number = ?', candidate);
+      if (!exists) {
         if (options.cursor) options.cursor.value = cur;
         return candidate;
       }
@@ -667,7 +1115,8 @@ export function generateUniqueNumericAccount(
   for (let tries = 0; tries < 5000; tries++) {
     const suffix = String(crypto.randomInt(min, max));
     const candidate = `${cleanPrefix}${suffix}`;
-    if (!existsStmt.get(candidate)) {
+    const exists = await db.get('SELECT 1 FROM users WHERE account_number = ?', candidate);
+    if (!exists) {
       return candidate;
     }
   }

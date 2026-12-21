@@ -6,6 +6,7 @@ import {
   findAllSets,
   isValidSet,
 } from '../src/apps/setgame/engine';
+import { asDbClient, type DbClient } from './dbAdapter';
 import { awardTrophy, creditWallet } from './market';
 
 export type SetRoomMode = 'timed_infinite' | 'single_deck';
@@ -46,19 +47,19 @@ export interface SetRoomManager {
     durationSeconds?: number;
     minTableSize?: number;
   }) => SetRoom;
-  listRooms: () => ReturnType<typeof serializeRoom>[];
-  getRoom: (id: string) => SetRoom | undefined;
+  listRooms: () => Promise<ReturnType<typeof serializeRoom>[]>;
+  getRoom: (id: string) => Promise<SetRoom | undefined>;
   serialize: (room: SetRoom) => ReturnType<typeof serializeRoom>;
-  joinRoom: (id: string, accountNumber: string) => SetRoom | null;
+  joinRoom: (id: string, accountNumber: string) => Promise<SetRoom | null>;
   startRoom: (id: string, requesterAccountNumber: string, isStaff: boolean) => { ok: true; room: SetRoom } | { ok: false; error: string };
-  claimSet: (id: string, accountNumber: string, cardIds: number[]) => {
+  claimSet: (id: string, accountNumber: string, cardIds: number[]) => Promise<{
     ok: true;
     valid: boolean;
     message: string;
     zetaAwarded: number;
     room: SetRoom;
-  } | { ok: false; error: string };
-  tickRoom: (room: SetRoom) => void;
+  } | { ok: false; error: string }>;
+  tickRoom: (room: SetRoom) => Promise<void>;
 }
 
 function serializeRoom(room: SetRoom) {
@@ -89,17 +90,16 @@ function serializeRoom(room: SetRoom) {
   };
 }
 
-export function createSetRoomManager(db: DatabaseSync): SetRoomManager {
+export function createSetRoomManager(dbOrClient: DbClient | DatabaseSync): SetRoomManager {
+  const db = asDbClient(dbOrClient);
   const rooms = new Map<string, SetRoom>();
 
-  function getPointRuleValue(ruleKey: string, fallback: number): number {
-    const row = db.prepare('SELECT points FROM point_rules WHERE rule_key = ?').get(ruleKey) as
-      | { points: number }
-      | undefined;
+  async function getPointRuleValue(ruleKey: string, fallback: number): Promise<number> {
+    const row = await db.get<{ points: number }>('SELECT points FROM point_rules WHERE rule_key = ?', ruleKey);
     return row ? row.points : fallback;
   }
 
-  function finishRoom(room: SetRoom, reason: string) {
+  async function finishRoom(room: SetRoom, reason: string) {
     if (room.status === 'finished') return;
     room.status = 'finished';
     room.lastEvent = reason;
@@ -108,19 +108,21 @@ export function createSetRoomManager(db: DatabaseSync): SetRoomManager {
     const topScore = sorted[0]?.setsFound ?? 0;
     if (topScore > 0 && !room.trophiesAwarded) {
       room.winnerAccountNumbers = sorted.filter((p) => p.setsFound === topScore).map((p) => p.accountNumber);
-      const trophyBonus = getPointRuleValue('set_multi_trophy', 50);
+      const trophyBonus = await getPointRuleValue('set_multi_trophy', 50);
       const now = new Date().toISOString();
       for (const winner of room.winnerAccountNumbers) {
-        awardTrophy(db, winner, 1);
-        creditWallet(db, winner, 'zeta', trophyBonus);
-        db.prepare('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?').run(
+        await awardTrophy(db, winner, 1);
+        await creditWallet(db, winner, 'zeta', trophyBonus);
+        await db.run('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?', trophyBonus, winner);
+        await db.run(
+          `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+           VALUES (?, ?, 'set-game', 'set_multi_trophy', 'zeta', ?, ?, ?)`,
+          `pt-${crypto.randomBytes(6).toString('hex')}`,
+          winner,
           trophyBonus,
-          winner
+          `Won Set room "${room.name}" 🏆`,
+          now
         );
-        db.prepare(`
-          INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-          VALUES (?, ?, 'set-game', 'set_multi_trophy', 'zeta', ?, ?, ?)
-        `).run(`pt-${crypto.randomBytes(6).toString('hex')}`, winner, trophyBonus, `Won Set room "${room.name}" 🏆`, now);
         if (room.players[winner]) {
           room.players[winner].zetaEarned += trophyBonus;
         }
@@ -130,10 +132,10 @@ export function createSetRoomManager(db: DatabaseSync): SetRoomManager {
     }
   }
 
-  function tickRoom(room: SetRoom) {
+  async function tickRoom(room: SetRoom) {
     if (room.status === 'playing' && room.mode === 'timed_infinite' && room.endsAt) {
       if (Date.now() >= new Date(room.endsAt).getTime()) {
-        finishRoom(room, 'Time is up!');
+        await finishRoom(room, 'Time is up!');
       }
     }
   }
@@ -177,27 +179,27 @@ export function createSetRoomManager(db: DatabaseSync): SetRoomManager {
       return room;
     },
 
-    listRooms() {
+    async listRooms() {
       const out = [];
       for (const room of rooms.values()) {
-        tickRoom(room);
+        await tickRoom(room);
         out.push(serializeRoom(room));
       }
       return out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
     },
 
-    getRoom(id) {
+    async getRoom(id) {
       const r = rooms.get(id);
-      if (r) tickRoom(r);
+      if (r) await tickRoom(r);
       return r;
     },
 
     serialize: serializeRoom,
 
-    joinRoom(id, accountNumber) {
+    async joinRoom(id, accountNumber) {
       const room = rooms.get(id);
       if (!room) return null;
-      tickRoom(room);
+      await tickRoom(room);
       if (!room.players[accountNumber]) {
         room.players[accountNumber] = {
           accountNumber,
@@ -230,10 +232,10 @@ export function createSetRoomManager(db: DatabaseSync): SetRoomManager {
       return { ok: true, room };
     },
 
-    claimSet(id, accountNumber, cardIds) {
+    async claimSet(id, accountNumber, cardIds) {
       const room = rooms.get(id);
       if (!room) return { ok: false, error: 'Room not found.' };
-      tickRoom(room);
+      await tickRoom(room);
       if (room.status !== 'playing') {
         return { ok: false, error: 'This room is not currently playing.' };
       }
@@ -277,18 +279,14 @@ export function createSetRoomManager(db: DatabaseSync): SetRoomManager {
       room.tableCards = replenished.table;
       room.deck = replenished.deck;
 
-      const zetaPerSet = getPointRuleValue('set_multi_set', 15);
+      const zetaPerSet = await getPointRuleValue('set_multi_set', 15);
       room.players[accountNumber].setsFound += 1;
       room.players[accountNumber].zetaEarned += zetaPerSet;
-      creditWallet(db, accountNumber, 'zeta', zetaPerSet);
-      db.prepare('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?').run(
-        zetaPerSet,
-        accountNumber
-      );
-      db.prepare(`
-        INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-        VALUES (?, ?, 'set-game', 'set_multi_set', 'zeta', ?, ?, ?)
-      `).run(
+      await creditWallet(db, accountNumber, 'zeta', zetaPerSet);
+      await db.run('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?', zetaPerSet, accountNumber);
+      await db.run(
+        `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+         VALUES (?, ?, 'set-game', 'set_multi_set', 'zeta', ?, ?, ?)`,
         `pt-${crypto.randomBytes(6).toString('hex')}`,
         accountNumber,
         zetaPerSet,
@@ -298,7 +296,7 @@ export function createSetRoomManager(db: DatabaseSync): SetRoomManager {
       room.lastEvent = `#${accountNumber} claimed a set! (+ζ${zetaPerSet})`;
 
       if (replenished.gameOver) {
-        finishRoom(room, 'Deck finished and no more sets remain!');
+        await finishRoom(room, 'Deck finished and no more sets remain!');
       }
 
       return {

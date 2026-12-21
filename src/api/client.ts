@@ -277,6 +277,65 @@ export async function downloadAuthenticatedCsv(url: string, filename: string): P
   URL.revokeObjectURL(objUrl);
 }
 
+export async function downloadAuthenticatedJson(url: string, fallbackFilename: string): Promise<void> {
+  const token = getAuthToken();
+  const res = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error((errBody as { error?: string }).error ?? `Failed to export backup (${res.status})`);
+  }
+  const disposition = res.headers.get('Content-Disposition') ?? '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] ?? fallbackFilename;
+  const text = await res.text();
+  const blob = new Blob([text], { type: 'application/json;charset=utf-8;' });
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(objUrl);
+}
+
+const pdfQuery = (includePdfs: boolean) => (includePdfs ? '' : '?includePdfs=0');
+
+export const downloadMyBackupJson = (accountNumber: string, includePdfs = true) =>
+  downloadAuthenticatedJson(
+    `/api/exports/me.json${pdfQuery(includePdfs)}`,
+    `fennlandia-backup-account-${accountNumber}.json`
+  );
+
+export const downloadClassBackupJson = (classId: string, includePdfs = true) =>
+  downloadAuthenticatedJson(
+    `/api/exports/class/${encodeURIComponent(classId)}.json${pdfQuery(includePdfs)}`,
+    `fennlandia-backup-class-${classId}.json`
+  );
+
+export const downloadTeacherRosterBackupJson = (teacherAccountNumber?: string, includePdfs = true) => {
+  const params = new URLSearchParams();
+  if (teacherAccountNumber) params.set('teacher', teacherAccountNumber);
+  if (!includePdfs) params.set('includePdfs', '0');
+  const qs = params.toString();
+  return downloadAuthenticatedJson(
+    `/api/exports/teacher/roster.json${qs ? `?${qs}` : ''}`,
+    `fennlandia-backup-roster-${teacherAccountNumber ?? 'mine'}.json`
+  );
+};
+
+export const downloadAccountBackupJson = (accountNumber: string, includePdfs = true) =>
+  downloadAuthenticatedJson(
+    `/api/exports/account/${encodeURIComponent(accountNumber.trim())}.json${pdfQuery(includePdfs)}`,
+    `fennlandia-backup-account-${accountNumber.trim()}.json`
+  );
+
+export const downloadAllSiteBackupJson = (includePdfs = true) =>
+  downloadAuthenticatedJson(
+    `/api/exports/admin/all.json${pdfQuery(includePdfs)}`,
+    'fennlandia-backup-all-users.json'
+  );
+
 // ---- Auth ----
 export const apiLogin = (accountNumber: string, password: string) =>
   apiFetch<{ token: string; user: PlatformUser; apps: AppCatalogEntry[] }>('/api/auth/login', {
