@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BookMarked, Layers, ListChecks, Search } from 'lucide-react';
 import { ALL_TIERS } from '../curriculum';
+import { MathFormula } from './MathText';
 import { SINGLE_TAX_BRACKETS_2026, STANDARD_DEDUCTION_2026 } from '../math/constants2026';
 import { formatCurrency } from '../math/decimalConfig';
 
@@ -104,8 +105,8 @@ export const FormulaPlaybook: React.FC = () => {
                       <span className="text-[10px] text-slate-500">{mod.cengageRef}</span>
                     </div>
                     <h3 className="text-sm font-bold text-slate-900 mt-1">{mod.title}</h3>
-                    <div className="mt-1.5 rounded-lg bg-slate-900 text-emerald-300 px-2.5 py-1.5 font-mono text-[11px] leading-snug">
-                      {mod.formulaDisplay}
+                    <div className="mt-1.5 rounded-lg bg-slate-900 text-emerald-300 px-2.5 py-2 leading-snug overflow-x-auto">
+                      <MathFormula value={mod.formulaDisplay} displayMode className="text-sm" />
                     </div>
                     <p className="text-[10px] text-slate-500 mt-1">{mod.variablesLegend}</p>
                   </div>

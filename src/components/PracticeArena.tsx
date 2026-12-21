@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { getTierById } from '../curriculum';
+import { MathFormula, MathText } from './MathText';
 import { evaluateSubmission, type EvaluationResult } from '../math/evaluator';
 import type { SimulatorState } from '../state/store';
 
@@ -270,12 +271,14 @@ export const PracticeArena: React.FC<PracticeArenaProps> = ({
                   +{problem.masteryPointsReward} MP on Exact Match
                 </span>
               </div>
-              <span className="font-mono text-xs bg-slate-100 border border-slate-200 px-2 py-0.5 rounded text-slate-700">
-                {activeModule.formulaDisplay}
+              <span className="text-xs bg-slate-100 border border-slate-200 px-2 py-0.5 rounded text-slate-800">
+                <MathFormula value={activeModule.formulaDisplay} />
               </span>
             </div>
 
-            <p className="text-sm font-medium text-slate-900 leading-relaxed">{problem.prompt}</p>
+            <p className="text-sm font-medium text-slate-900 leading-relaxed">
+              <MathText text={problem.prompt} />
+            </p>
 
             <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2">
               {problem.dataFacts.map((fact) => (
@@ -341,9 +344,9 @@ export const PracticeArena: React.FC<PracticeArenaProps> = ({
                     <span className="font-semibold text-slate-900">{step.title}: </span>
                     <span className="text-slate-600">{step.instruction}</span>
                     {step.formulaHint && (
-                      <code className="ml-1 px-1 py-0.5 rounded bg-slate-200/70 text-[10px] text-slate-800">
-                        {step.formulaHint}
-                      </code>
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-200/70 text-[11px] text-slate-900 inline-block">
+                        <MathFormula value={step.formulaHint} />
+                      </span>
                     )}
                   </div>
                 </div>

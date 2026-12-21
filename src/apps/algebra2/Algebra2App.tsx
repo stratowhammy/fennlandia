@@ -9,6 +9,7 @@ import {
   Lightbulb,
 } from 'lucide-react';
 import { apiAwardPoints, apiGetAppState, apiSaveAppState } from '../../api/client';
+import { MathFormula, MathText } from '../../components/MathText';
 import {
   ALGEBRA2_SKILLS,
   createInitialAlgebra2State,
@@ -204,8 +205,8 @@ export const Algebra2App: React.FC<Algebra2AppProps> = ({ onBack, onPointsUpdate
             <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold">
               {ALGEBRA2_SKILLS.find((s) => s.id === skillId)?.label}
             </span>
-            <span className="font-mono text-xs bg-slate-100 border border-slate-200 px-2.5 py-1 rounded text-slate-700">
-              {problem.formulaHint}
+            <span className="text-xs bg-slate-100 border border-slate-200 px-2.5 py-1 rounded text-slate-800">
+              <MathFormula value={problem.formulaHint} />
             </span>
           </div>
 
@@ -213,7 +214,9 @@ export const Algebra2App: React.FC<Algebra2AppProps> = ({ onBack, onPointsUpdate
             <div className="text-sm text-slate-500">Loading your saved progress...</div>
           ) : (
             <>
-              <p className="text-lg font-semibold text-slate-900 leading-snug">{problem.prompt}</p>
+              <p className="text-lg font-semibold text-slate-900 leading-snug">
+                <MathText text={problem.prompt} />
+              </p>
 
               <form onSubmit={handleSubmit} className="flex flex-wrap items-end gap-3">
                 <div className="flex-1 min-w-[200px]">
@@ -280,7 +283,7 @@ export const Algebra2App: React.FC<Algebra2AppProps> = ({ onBack, onPointsUpdate
                   <div className="font-bold">Step-by-Step Guide (Do the final math on paper!)</div>
                   <ol className="list-decimal list-inside space-y-1">
                     {problem.steps.map((s) => (
-                      <li key={s}>{s}</li>
+                      <li key={s}><MathText text={s} /></li>
                     ))}
                   </ol>
                 </div>

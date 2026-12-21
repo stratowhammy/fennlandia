@@ -9,17 +9,23 @@ import {
   ChevronRight,
   Circle,
   Eye,
+  GripHorizontal,
   HelpCircle,
   ListChecks,
+  Minimize2,
+  Minus,
   PanelLeftClose,
   PanelLeftOpen,
+  PictureInPicture2,
   Play,
+  Plus,
   RotateCcw,
   Search,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
 import { apiAwardPoints, apiGetAppState, apiSaveAppState } from '../../api/client';
+import { MathFormula, MathText } from '../../components/MathText';
 import {
   CALCULUS1_CHAPTERS,
   CALCULUS1_UNITS,
@@ -48,6 +54,7 @@ export interface Calculus1CourseAppProps {
 }
 
 type StudyTab = 'concept' | 'example' | 'practice';
+type DockSize = 'compact' | 'standard' | 'wide';
 
 interface YoutubePlayerLike {
   cueVideoById: (opts: { videoId: string; startSeconds: number; endSeconds: number }) => void;
@@ -83,6 +90,22 @@ declare global {
 const QUICK_INSERTS = ['^', 'sqrt()', 'pi', 'inf', 'DNE', '+ C'];
 const SPEEDS = [0.75, 1, 1.25, 1.5];
 
+const DOCK_GRID_CLASSES: Record<DockSize, { player: string; study: string }> = {
+  compact: { player: 'xl:col-span-4', study: 'xl:col-span-8' },
+  standard: { player: 'xl:col-span-5', study: 'xl:col-span-7' },
+  wide: { player: 'xl:col-span-6', study: 'xl:col-span-6' },
+};
+
+function clampFloatPos(x: number, y: number, width: number): { x: number; y: number } {
+  if (typeof window === 'undefined') return { x, y };
+  const maxX = Math.max(8, window.innerWidth - width - 12);
+  const maxY = Math.max(56, window.innerHeight - 200);
+  return {
+    x: Math.max(8, Math.min(maxX, x)),
+    y: Math.max(56, Math.min(maxY, y)),
+  };
+}
+
 export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
   onBack,
   onPointsUpdated,
@@ -103,6 +126,24 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
   const [search, setSearch] = useState('');
   const [thumbFallback, setThumbFallback] = useState(false);
 
+  // Resizable & floating pop-out video player state
+  const [dockSize, setDockSize] = useState<DockSize>('standard');
+  const [isPoppedOut, setIsPoppedOut] = useState(false);
+  const [floatWidth, setFloatWidth] = useState(460);
+  const [floatPos, setFloatPos] = useState<{ x: number; y: number }>(() => {
+    if (typeof window === 'undefined') return { x: 800, y: 360 };
+    return clampFloatPos(window.innerWidth - 488, window.innerHeight - 390, 460);
+  });
+  const [isInteracting, setIsInteracting] = useState(false);
+  const dragRef = useRef<{
+    mode: 'move' | 'resize';
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+  } | null>(null);
+
   // Practice state
   const [answerInput, setAnswerInput] = useState('');
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'bad' | 'warn'; text: string } | null>(null);
@@ -112,7 +153,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
   const [chapterFinishedBanner, setChapterFinishedBanner] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Video player refs
+  // Video player refs (single persistent DOM node across docked/floating toggles)
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YoutubePlayerLike | null>(null);
   const playerReadyRef = useRef(false);
@@ -155,6 +196,80 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
     fallbackSvg: `/assets/calculus1/thumbs/ch-${String(chapter.chapterNumber).padStart(2, '0')}.svg`,
   };
 
+  // Drag & corner resize listeners for the floating video dialog
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (d.mode === 'move') {
+        const next = clampFloatPos(d.origX + (e.clientX - d.startX), d.origY + (e.clientY - d.startY), floatWidth);
+        setFloatPos(next);
+      } else {
+        const maxW = typeof window === 'undefined' ? 900 : Math.min(900, window.innerWidth - 24);
+        const nextW = Math.max(320, Math.min(maxW, Math.round(d.origW + (e.clientX - d.startX))));
+        setFloatWidth(nextW);
+        setFloatPos((prev) => clampFloatPos(prev.x, prev.y, nextW));
+      }
+    };
+    const onUp = () => {
+      if (dragRef.current) {
+        dragRef.current = null;
+        setIsInteracting(false);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [floatWidth]);
+
+  const startDragMove = (e: React.PointerEvent) => {
+    if (!isPoppedOut) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    dragRef.current = {
+      mode: 'move',
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: floatPos.x,
+      origY: floatPos.y,
+      origW: floatWidth,
+    };
+    setIsInteracting(true);
+  };
+
+  const startDragResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragRef.current = {
+      mode: 'resize',
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: floatPos.x,
+      origY: floatPos.y,
+      origW: floatWidth,
+    };
+    setIsInteracting(true);
+  };
+
+  const adjustFloatWidth = (delta: number) => {
+    const maxW = typeof window === 'undefined' ? 900 : Math.min(900, window.innerWidth - 24);
+    const nextW = Math.max(320, Math.min(maxW, floatWidth + delta));
+    setFloatWidth(nextW);
+    setFloatPos((prev) => clampFloatPos(prev.x, prev.y, nextW));
+  };
+
+  const handleTogglePopOut = () => {
+    if (!isPoppedOut) {
+      setFloatPos(clampFloatPos(window.innerWidth - floatWidth - 28, Math.max(72, window.innerHeight - 400), floatWidth));
+      setIsPoppedOut(true);
+    } else {
+      setIsPoppedOut(false);
+    }
+  };
+
   const flash = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 4000);
@@ -172,7 +287,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
           onPointsUpdated(res.platformPoints);
           if (a.milestoneKey) markedKeys[a.milestoneKey] = true;
         } catch {
-          // Ignore network blip; do not crash practice loop
+          // Ignore network blip
         }
       }
       if (Object.keys(markedKeys).length > 0) {
@@ -188,7 +303,6 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
     [flash, onPointsUpdated]
   );
 
-  // Load saved state once
   useEffect(() => {
     let mounted = true;
     skipSaveRef.current = true;
@@ -213,7 +327,6 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
     };
   }, []);
 
-  // Persist state on change
   useEffect(() => {
     if (!loaded) return;
     if (skipSaveRef.current) {
@@ -223,7 +336,6 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
     apiSaveAppState('calculus1-course', state).catch(() => {});
   }, [state, loaded]);
 
-  // Reset per-chapter UI state when switching chapters
   useEffect(() => {
     setThumbFallback(false);
     setAnswerInput('');
@@ -242,12 +354,11 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
           endSeconds: chapter.endSeconds,
         });
       } catch {
-        // Ignore if player not fully initialized yet
+        // Ignore if not ready
       }
     }
   }, [chapter.id, chapter.startSeconds, chapter.endSeconds]);
 
-  // Load YouTube player script lazily once
   useEffect(() => {
     if (!loaded || !playerContainerRef.current) return;
     let cancelled = false;
@@ -270,7 +381,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
               try {
                 playerRef.current?.setPlaybackRate(playbackRateRef.current);
               } catch {
-                // Ignore unsupported rate errors
+                // Ignore
               }
             },
             onStateChange: (e) => {
@@ -330,7 +441,6 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
     };
   }, [loaded]);
 
-  // 1-second watch tracking interval while video plays
   useEffect(() => {
     const id = window.setInterval(() => {
       if (!isPlayingRef.current || !playerRef.current) return;
@@ -376,7 +486,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
         endSeconds: chapter.endSeconds,
       });
     } catch {
-      // Offline fallback — no crash
+      // Offline fallback
     }
   };
 
@@ -475,6 +585,9 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
   const filteredQuery = search.trim().toLowerCase();
   const prevCh = chapter.chapterNumber > 1 ? CALCULUS1_CHAPTERS[chapter.chapterNumber - 2] : null;
   const nextCh = chapter.chapterNumber < CALCULUS1_CHAPTERS.length ? CALCULUS1_CHAPTERS[chapter.chapterNumber] : null;
+  const gridCols = isPoppedOut
+    ? { player: '', study: 'xl:col-span-12' }
+    : DOCK_GRID_CLASSES[dockSize];
 
   if (!loaded) {
     return (
@@ -545,9 +658,8 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
         </div>
       )}
 
-      {/* Main Split-Pane Workspace (1366x768 Zero Horizontal Scroll) */}
+      {/* Main Split-Pane Workspace */}
       <div className="flex-1 max-w-[1366px] w-full mx-auto flex min-w-0">
-        {/* Left Collapsible Course Rail (~280px) */}
         {railOpen && (
           <aside className="w-[272px] shrink-0 border-r border-slate-200 bg-white max-h-[calc(100vh-53px)] overflow-y-auto sticky top-[53px]">
             <div className="p-2 space-y-1.5">
@@ -627,9 +739,8 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
           </aside>
         )}
 
-        {/* Right Learning Pane */}
         <main className="flex-1 min-w-0 p-3 space-y-3">
-          {/* Chapter Thumbnail Header Banner (88px) */}
+          {/* Chapter Thumbnail Header Banner */}
           <div className="relative h-[88px] rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-slate-900">
             <img
               src={thumbFallback ? thumbEntry.fallbackSvg : thumbEntry.primary}
@@ -687,91 +798,209 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
 
           {/* Two-Column Desktop Workspace */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 items-start">
-            {/* Left Column (~44%): Video Player + Controls */}
-            <div className="xl:col-span-5 bg-white border border-slate-200 rounded-2xl p-3 shadow-sm space-y-2.5">
-              <div className="aspect-video w-full rounded-xl overflow-hidden bg-slate-950 relative">
-                <div ref={playerContainerRef} className="w-full h-full" />
-              </div>
-
-              {chapterFinishedBanner && (
-                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-bold text-emerald-900">
-                    Chapter finished — Ready to practice or move on?
+            {/* SINGLE PERSISTENT VIDEO WRAPPER: Switches seamlessly between Docked and Floating Pop-Out Dialog */}
+            <div
+              role={isPoppedOut ? 'dialog' : undefined}
+              aria-label={isPoppedOut ? 'Floating Calculus 1 Video Player' : undefined}
+              style={
+                isPoppedOut
+                  ? { left: `${floatPos.x}px`, top: `${floatPos.y}px`, width: `${floatWidth}px` }
+                  : undefined
+              }
+              className={
+                isPoppedOut
+                  ? 'fixed z-40 rounded-2xl border-2 border-slate-700 bg-white shadow-2xl overflow-hidden flex flex-col'
+                  : `${gridCols.player} bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex flex-col`
+              }
+            >
+              {/* Player Header Bar (Draggable in Pop-Out Mode, Size Selector in Docked Mode) */}
+              <div
+                onPointerDown={startDragMove}
+                className={`px-3 py-1.5 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] ${
+                  isPoppedOut
+                    ? 'bg-slate-900 text-white cursor-grab active:cursor-grabbing select-none'
+                    : 'bg-slate-50 text-slate-700'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0 font-bold">
+                  {isPoppedOut && <GripHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+                  <span className="truncate">
+                    {isPoppedOut ? `Ch ${chapter.chapterNumber}: ${chapter.title}` : 'Video Size:'}
                   </span>
-                  <div className="flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setStudyTab('practice')}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer"
-                    >
-                      Start Practice
-                    </button>
-                    {nextCh && (
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {!isPoppedOut ? (
+                    <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[10px] font-bold">
+                      {(
+                        [
+                          { id: 'compact', label: 'S' },
+                          { id: 'standard', label: 'M' },
+                          { id: 'wide', label: 'L' },
+                        ] as const
+                      ).map((sz) => (
+                        <button
+                          key={sz.id}
+                          type="button"
+                          onClick={() => setDockSize(sz.id)}
+                          title={`${sz.id} video size`}
+                          className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                            dockSize === sz.id ? 'bg-slate-900 text-white' : 'text-slate-600'
+                          }`}
+                        >
+                          {sz.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <>
                       <button
                         type="button"
-                        onClick={() => openChapter(nextCh.id)}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-bold cursor-pointer"
+                        onClick={() => adjustFloatWidth(-60)}
+                        aria-label="Shrink video"
+                        title="Shrink video"
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
                       >
-                        Next Chapter
+                        <Minus className="w-3 h-3" />
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => adjustFloatWidth(60)}
+                        aria-label="Enlarge video"
+                        title="Enlarge video"
+                        className="p-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleTogglePopOut}
+                    aria-label={isPoppedOut ? 'Dock video back into page' : 'Pop out video into floating window'}
+                    title={isPoppedOut ? 'Dock video' : 'Pop out floating video'}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-bold cursor-pointer ${
+                      isPoppedOut
+                        ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+                        : 'bg-slate-900 hover:bg-slate-700 text-white'
+                    }`}
+                  >
+                    {isPoppedOut ? (
+                      <>
+                        <Minimize2 className="w-3 h-3" />
+                        Dock
+                      </>
+                    ) : (
+                      <>
+                        <PictureInPicture2 className="w-3 h-3" />
+                        Pop Out
+                      </>
                     )}
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handlePlayChapter}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  Play Chapter
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRestartChapter}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Restart
-                </button>
-                <div className="ml-auto inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
-                  {SPEEDS.map((spd) => (
-                    <button
-                      key={spd}
-                      type="button"
-                      onClick={() => handleSetSpeed(spd)}
-                      className={`px-1.5 py-0.5 rounded tabular-nums cursor-pointer ${
-                        state.playbackRate === spd ? 'bg-slate-900 text-white' : 'text-slate-600'
-                      }`}
-                    >
-                      {spd}x
-                    </button>
-                  ))}
+                  </button>
                 </div>
               </div>
 
-              <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-2 flex-1 min-w-0">
-                  <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                    <div className="h-full bg-blue-600 rounded-full transition-all" style={{ width: `${watchPct}%` }} />
-                  </div>
-                  <span className="font-bold text-slate-600 tabular-nums shrink-0">{watchPct}%</span>
+              <div className="p-2.5 space-y-2 relative">
+                <div className="aspect-video w-full rounded-xl overflow-hidden bg-slate-950 relative">
+                  <div ref={playerContainerRef} className="w-full h-full" />
+                  {/* Pointer shield during drag/resize so the embedded player never steals mouse events */}
+                  {isInteracting && <div className="absolute inset-0 z-10 cursor-grabbing" />}
                 </div>
-                <button
-                  type="button"
-                  disabled={videoProg.watched}
-                  onClick={handleMarkWatched}
-                  className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 font-bold text-slate-700 cursor-pointer shrink-0"
-                >
-                  {videoProg.watched ? 'Watched ✓' : 'Mark Chapter Watched'}
-                </button>
+
+                {chapterFinishedBanner && (
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-emerald-900">
+                      Chapter finished — Ready to practice or move on?
+                    </span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setStudyTab('practice')}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer"
+                      >
+                        Start Practice
+                      </button>
+                      {nextCh && (
+                        <button
+                          type="button"
+                          onClick={() => openChapter(nextCh.id)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-bold cursor-pointer"
+                        >
+                          Next Chapter
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handlePlayChapter}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    Play Chapter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRestartChapter}
+                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Restart
+                  </button>
+                  <div className="ml-auto inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+                    {SPEEDS.map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() => handleSetSpeed(spd)}
+                        className={`px-1.5 py-0.5 rounded tabular-nums cursor-pointer ${
+                          state.playbackRate === spd ? 'bg-slate-900 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        {spd}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div className="h-full bg-blue-600 rounded-full transition-all" style={{ width: `${watchPct}%` }} />
+                    </div>
+                    <span className="font-bold text-slate-600 tabular-nums shrink-0">{watchPct}%</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={videoProg.watched}
+                    onClick={handleMarkWatched}
+                    className="px-2 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 font-bold text-slate-700 cursor-pointer shrink-0"
+                  >
+                    {videoProg.watched ? 'Watched ✓' : 'Mark Chapter Watched'}
+                  </button>
+                </div>
+
+                {/* Bottom-Right Corner Resize Handle (Floating Mode Only) */}
+                {isPoppedOut && (
+                  <div
+                    onPointerDown={startDragResize}
+                    aria-label="Drag to resize video window"
+                    title="Drag to resize video"
+                    className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize flex items-end justify-end p-0.5 text-slate-400 hover:text-slate-800"
+                  >
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                      <path d="M2 10L10 2M6 10L10 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                    </svg>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Right Column (~56%): Tabbed Study & Practice Lab */}
-            <div className="xl:col-span-7 bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+            {/* Study & Practice Column (Expands Full Width When Video Is Popped Out) */}
+            <div className={`${gridCols.study} bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden`}>
               <div className="flex border-b border-slate-200 bg-slate-50 px-2 pt-2 gap-1 text-xs font-bold">
                 {(
                   [
@@ -799,15 +1028,19 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
               <div className="p-4 space-y-3.5">
                 {studyTab === 'concept' && (
                   <>
-                    <p className="text-sm text-slate-700 leading-relaxed">{chapter.plainSummary}</p>
+                    <p className="text-sm text-slate-700 leading-relaxed">
+                      <MathText text={chapter.plainSummary} />
+                    </p>
                     <div className="grid sm:grid-cols-2 gap-2.5">
                       {chapter.conceptBreakdown.map((card, i) => (
-                        <div key={i} className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+                        <div key={i} className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
                           <div className="text-xs font-bold text-slate-900">{card.heading}</div>
-                          <p className="text-xs text-slate-600 leading-relaxed">{card.explanation}</p>
+                          <p className="text-xs text-slate-600 leading-relaxed">
+                            <MathText text={card.explanation} />
+                          </p>
                           {card.keyFormula && (
-                            <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 font-mono text-[11px] font-bold text-blue-900">
-                              {card.keyFormula}
+                            <div className="mt-1.5 px-2.5 py-2 rounded-lg bg-white border border-blue-200 text-blue-950 text-sm">
+                              <MathFormula value={card.keyFormula} displayMode />
                             </div>
                           )}
                         </div>
@@ -817,7 +1050,9 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                       <div>
                         <div className="font-bold">Common Mistake to Avoid</div>
-                        <p className="mt-0.5">{chapter.watchOut}</p>
+                        <p className="mt-0.5">
+                          <MathText text={chapter.watchOut} />
+                        </p>
                       </div>
                     </div>
                   </>
@@ -825,8 +1060,8 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
 
                 {studyTab === 'example' && (
                   <div className="space-y-3">
-                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-sm font-bold text-blue-950">
-                      {chapter.workedExample.prompt}
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-sm font-bold text-blue-950 leading-relaxed">
+                      <MathText text={chapter.workedExample.prompt} />
                     </div>
                     <ol className="space-y-2">
                       {chapter.workedExample.steps.map((st, idx) => (
@@ -834,12 +1069,15 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                           <span className="w-5 h-5 rounded-full bg-slate-900 text-white font-bold flex items-center justify-center shrink-0 tabular-nums text-[10px]">
                             {idx + 1}
                           </span>
-                          <span className="pt-0.5 leading-relaxed">{st}</span>
+                          <span className="pt-0.5 leading-relaxed">
+                            <MathText text={st} />
+                          </span>
                         </li>
                       ))}
                     </ol>
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-xs font-bold text-emerald-950">
-                      Final Answer: <span className="font-mono">{chapter.workedExample.finalAnswer}</span>
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-sm font-bold text-emerald-950 flex flex-wrap items-center gap-2">
+                      <span>Final Answer:</span>
+                      <MathFormula value={chapter.workedExample.finalAnswer} />
                     </div>
                   </div>
                 )}
@@ -862,7 +1100,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                     </div>
 
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-sm font-bold text-slate-900 leading-relaxed">
-                      {problem.prompt}
+                      <MathText text={problem.prompt} />
                     </div>
 
                     {problem.inputType === 'multiple-choice' && problem.choices ? (
@@ -874,7 +1112,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                             onClick={() => handleCheckAnswer(opt)}
                             className="text-left px-3 py-2.5 rounded-xl border border-slate-300 bg-white hover:border-blue-500 hover:bg-blue-50 text-xs font-semibold text-slate-800 cursor-pointer"
                           >
-                            {opt}
+                            <MathText text={opt} />
                           </button>
                         ))}
                       </div>
@@ -893,6 +1131,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                                 ? 'Type your answer (include + C)...'
                                 : 'Type your math answer...'
                             }
+                            aria-label="Math answer input"
                             className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 font-mono text-sm focus:outline-none focus:border-blue-600"
                           />
                           <button
@@ -903,6 +1142,12 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                             Check Answer
                           </button>
                         </div>
+                        {answerInput.trim().length > 0 && (
+                          <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-2 text-xs text-slate-700">
+                            <span className="font-bold text-slate-500">Preview:</span>
+                            <MathFormula value={answerInput} />
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-1.5">
                           {QUICK_INSERTS.map((sym) => (
                             <button
@@ -948,12 +1193,12 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
 
                     {hintLevel >= 1 && (
                       <div className="text-xs bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-amber-950">
-                        <strong>Hint 1:</strong> {problem.hints[0]}
+                        <strong>Hint 1:</strong> <MathText text={problem.hints[0]} />
                       </div>
                     )}
                     {hintLevel >= 2 && (
                       <div className="text-xs bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-amber-950">
-                        <strong>Hint 2:</strong> {problem.hints[1]}
+                        <strong>Hint 2:</strong> <MathText text={problem.hints[1]} />
                       </div>
                     )}
 
@@ -967,7 +1212,7 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                             : 'bg-rose-50 border-rose-200 text-rose-950'
                         }`}
                       >
-                        {feedback.text}
+                        <MathText text={feedback.text} />
                       </div>
                     )}
 
@@ -975,10 +1220,17 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                       <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">
                         <div className="font-bold text-slate-900">Worked Solution</div>
                         {problem.workedSolution.map((s, i) => (
-                          <div key={i} className="text-slate-700">{i + 1}. {s}</div>
+                          <div key={i} className="text-slate-700">
+                            {i + 1}. <MathText text={s} />
+                          </div>
                         ))}
-                        <div className="font-mono font-bold text-slate-900 pt-1">
-                          Answer: {problem.canonicalAnswer}
+                        <div className="font-bold text-slate-900 pt-1 flex items-center gap-1.5">
+                          <span>Answer:</span>
+                          {problem.inputType === 'multiple-choice' ? (
+                            <MathText text={problem.canonicalAnswer} />
+                          ) : (
+                            <MathFormula value={problem.canonicalAnswer} />
+                          )}
                         </div>
                       </div>
                     )}
