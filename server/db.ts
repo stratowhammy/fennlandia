@@ -261,6 +261,7 @@ export async function createDatabaseClient(options: { dbPath?: string; databaseU
   if (databaseUrl) {
     const client = await createPostgresClient(databaseUrl);
     await initPostgresSchema(client);
+    await migratePostgresSchema(client);
     await seedDefaultsAsync(client);
     return client;
   }
@@ -433,7 +434,7 @@ function initSchema(db: DatabaseSync) {
 
     CREATE TABLE IF NOT EXISTS ec_price_history (
       id TEXT PRIMARY KEY,
-      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative', 'brown_pound')),
       formative_value REAL NOT NULL,
       event_label TEXT NOT NULL,
       created_at TEXT NOT NULL
@@ -453,8 +454,10 @@ function initSchema(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS ec_auctions (
       id TEXT PRIMARY KEY,
       teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
-      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative', 'brown_pound')),
       quantity INTEGER NOT NULL DEFAULT 12,
+      auction_currency TEXT,
+      starting_price REAL,
       status TEXT NOT NULL CHECK (status IN ('open', 'settled', 'cancelled')),
       highest_bid_currency TEXT,
       highest_bid_amount REAL,
@@ -550,6 +553,8 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
     { table: 'ec_auctions', column: 'closing_price_formative', sql: 'ALTER TABLE ec_auctions ADD COLUMN closing_price_formative REAL;' },
     { table: 'ec_auctions', column: 'retail_price_formative', sql: 'ALTER TABLE ec_auctions ADD COLUMN retail_price_formative REAL;' },
     { table: 'ec_auctions', column: 'store_item_id', sql: 'ALTER TABLE ec_auctions ADD COLUMN store_item_id TEXT;' },
+    { table: 'ec_auctions', column: 'auction_currency', sql: 'ALTER TABLE ec_auctions ADD COLUMN auction_currency TEXT;' },
+    { table: 'ec_auctions', column: 'starting_price', sql: 'ALTER TABLE ec_auctions ADD COLUMN starting_price REAL;' },
     { table: 'ec_bids', column: 'is_automated', sql: 'ALTER TABLE ec_bids ADD COLUMN is_automated INTEGER NOT NULL DEFAULT 0;' },
   ].filter((m) => !hasColumn(db, m.table, m.column));
 
@@ -557,9 +562,16 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
   const needsRatesRebuild = !getTableSql('currency_rates').includes("'sigma'");
   const fkInfo = db.prepare('PRAGMA foreign_key_list(ec_bids)').all() as Array<{ table: string }>;
   const needsBidsRebuild = fkInfo.some((f) => f.table === 'users') || !getTableSql('ec_bids').includes("'sigma'");
+  const needsAuctionsRebuild = !getTableSql('ec_auctions').includes("'brown_pound'");
+  const needsPriceHistoryRebuild = !getTableSql('ec_price_history').includes("'brown_pound'");
 
   const anyMigrationNeeded =
-    missingColumns.length > 0 || needsWalletRebuild || needsRatesRebuild || needsBidsRebuild;
+    missingColumns.length > 0 ||
+    needsWalletRebuild ||
+    needsRatesRebuild ||
+    needsBidsRebuild ||
+    needsAuctionsRebuild ||
+    needsPriceHistoryRebuild;
 
   if (anyMigrationNeeded && existingFilePath) {
     const backupPath = backupDatabaseBeforeMigration(db, existingFilePath);
@@ -622,6 +634,62 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
       SELECT id, auction_id, account_number, currency_code, amount, formative_equivalent, is_automated, created_at FROM ec_bids;
       DROP TABLE ec_bids;
       ALTER TABLE ec_bids_new RENAME TO ec_bids;
+    `);
+  }
+
+  // Ensure existing ec_auctions and ec_price_history allow 'brown_pound'
+  if (needsAuctionsRebuild) {
+    runTableRebuild(db, `
+      CREATE TABLE ec_auctions_new (
+        id TEXT PRIMARY KEY,
+        teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+        ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative', 'brown_pound')),
+        quantity INTEGER NOT NULL DEFAULT 12,
+        auction_currency TEXT,
+        starting_price REAL,
+        status TEXT NOT NULL CHECK (status IN ('open', 'settled', 'cancelled')),
+        highest_bid_currency TEXT,
+        highest_bid_amount REAL,
+        highest_bid_formative_eq REAL,
+        highest_bidder TEXT,
+        next_auto_bid_at TEXT,
+        closing_price_formative REAL,
+        retail_price_formative REAL,
+        store_item_id TEXT,
+        created_at TEXT NOT NULL,
+        ends_at TEXT,
+        settled_at TEXT
+      );
+      INSERT INTO ec_auctions_new (
+        id, teacher_account_number, ec_type, quantity, auction_currency, starting_price,
+        status, highest_bid_currency, highest_bid_amount, highest_bid_formative_eq,
+        highest_bidder, next_auto_bid_at, closing_price_formative, retail_price_formative,
+        store_item_id, created_at, ends_at, settled_at
+      )
+      SELECT
+        id, teacher_account_number, ec_type, quantity, auction_currency, starting_price,
+        status, highest_bid_currency, highest_bid_amount, highest_bid_formative_eq,
+        highest_bidder, next_auto_bid_at, closing_price_formative, retail_price_formative,
+        store_item_id, created_at, ends_at, settled_at
+      FROM ec_auctions;
+      DROP TABLE ec_auctions;
+      ALTER TABLE ec_auctions_new RENAME TO ec_auctions;
+    `);
+  }
+
+  if (needsPriceHistoryRebuild) {
+    runTableRebuild(db, `
+      CREATE TABLE ec_price_history_new (
+        id TEXT PRIMARY KEY,
+        ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative', 'brown_pound')),
+        formative_value REAL NOT NULL,
+        event_label TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO ec_price_history_new (id, ec_type, formative_value, event_label, created_at)
+      SELECT id, ec_type, formative_value, event_label, created_at FROM ec_price_history;
+      DROP TABLE ec_price_history;
+      ALTER TABLE ec_price_history_new RENAME TO ec_price_history;
     `);
   }
 }
@@ -836,7 +904,7 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS ec_price_history (
       id TEXT PRIMARY KEY,
-      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative', 'brown_pound')),
       formative_value DOUBLE PRECISION NOT NULL,
       event_label TEXT NOT NULL,
       created_at TEXT NOT NULL
@@ -856,8 +924,10 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
     CREATE TABLE IF NOT EXISTS ec_auctions (
       id TEXT PRIMARY KEY,
       teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
-      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative')),
+      ec_type TEXT NOT NULL CHECK (ec_type IN ('formative', 'summative', 'brown_pound')),
       quantity INTEGER NOT NULL DEFAULT 12,
+      auction_currency TEXT,
+      starting_price DOUBLE PRECISION,
       status TEXT NOT NULL CHECK (status IN ('open', 'settled', 'cancelled')),
       highest_bid_currency TEXT,
       highest_bid_amount DOUBLE PRECISION,
@@ -925,6 +995,17 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
       body TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+  `);
+}
+
+async function migratePostgresSchema(db: DbClient): Promise<void> {
+  await db.exec(`
+    ALTER TABLE ec_auctions ADD COLUMN IF NOT EXISTS auction_currency TEXT;
+    ALTER TABLE ec_auctions ADD COLUMN IF NOT EXISTS starting_price DOUBLE PRECISION;
+    ALTER TABLE ec_auctions DROP CONSTRAINT IF EXISTS ec_auctions_ec_type_check;
+    ALTER TABLE ec_auctions ADD CONSTRAINT ec_auctions_ec_type_check CHECK (ec_type IN ('formative', 'summative', 'brown_pound'));
+    ALTER TABLE ec_price_history DROP CONSTRAINT IF EXISTS ec_price_history_ec_type_check;
+    ALTER TABLE ec_price_history ADD CONSTRAINT ec_price_history_ec_type_check CHECK (ec_type IN ('formative', 'summative', 'brown_pound'));
   `);
 }
 

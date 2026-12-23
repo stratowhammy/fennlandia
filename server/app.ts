@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   ALL_APP_IDS,
+  ALL_CURRENCY_CODES,
   APP_CATALOG,
   CURRENCY_BY_APP,
   CURRENCY_BY_CODE,
@@ -23,6 +24,7 @@ import { buildBackupExport } from './exports';
 import {
   AUCTION_DURATION_MS,
   AUTO_BID_INTERVAL_MS,
+  BROWN_POUND_START_RATIO,
   STORE_MAX_PER_CYCLE,
   buyAuctionAllotment,
   convertCurrency,
@@ -33,12 +35,14 @@ import {
   finishAuctionAllotment,
   getCurrencyRates,
   getEcMarketPrices,
+  getRateFor,
   getWallets,
   isValidCurrencyCode,
   sellExtraCredit,
   settleAuction,
   tickAuctions,
   toFormativeEquivalent,
+  type AuctionType,
   type EcType,
 } from './market';
 import { createSetRoomManager, type SetRoomMode } from './setRooms';
@@ -1313,14 +1317,55 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
   });
 
   app.post('/api/market/auctions', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
-    const ecType: EcType = req.body?.ecType === 'summative' ? 'summative' : 'formative';
-    const id = `auc-${crypto.randomBytes(5).toString('hex')}`;
+    const rawType = String(req.body?.ecType ?? 'formative');
+    const ecType: AuctionType =
+      rawType === 'brown_pound'
+        ? 'brown_pound'
+        : rawType === 'summative'
+          ? 'summative'
+          : 'formative';
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const endsAt = new Date(nowMs + AUCTION_DURATION_MS).toISOString();
+
+    if (ecType === 'brown_pound') {
+      const allCurrencies = req.body?.allCurrencies === true;
+      const requestedCurrency = String(req.body?.currencyCode ?? 'phi');
+      const targetCurrencies: CurrencyCode[] = allCurrencies
+        ? [...ALL_CURRENCY_CODES]
+        : isValidCurrencyCode(requestedCurrency)
+          ? [requestedCurrency]
+          : ['phi'];
+
+      const rates = await getCurrencyRates(db);
+      const created: unknown[] = [];
+
+      for (const cur of targetCurrencies) {
+        const currentVal = getRateFor(rates, cur);
+        const startingPrice = Math.max(0.01, Math.round(currentVal * BROWN_POUND_START_RATIO * 100) / 100);
+        const id = `auc-${crypto.randomBytes(5).toString('hex')}`;
+        await db.run(
+          `INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, auction_currency, starting_price, status, created_at, ends_at)
+           VALUES (?, ?, 'brown_pound', 1, ?, ?, 'open', ?, ?)`,
+          id,
+          req.user!.account_number,
+          cur,
+          startingPrice,
+          now,
+          endsAt
+        );
+        const row = await db.get('SELECT * FROM ec_auctions WHERE id = ?', id);
+        if (row) created.push(row);
+      }
+
+      res.status(201).json({ auction: created[0], auctions: created });
+      return;
+    }
+
+    const id = `auc-${crypto.randomBytes(5).toString('hex')}`;
     await db.run(
-      `INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, status, created_at, ends_at)
-       VALUES (?, ?, ?, 12, 'open', ?, ?)`,
+      `INSERT INTO ec_auctions (id, teacher_account_number, ec_type, quantity, auction_currency, starting_price, status, created_at, ends_at)
+       VALUES (?, ?, ?, 12, NULL, NULL, 'open', ?, ?)`,
       id,
       req.user!.account_number,
       ecType,
@@ -1344,9 +1389,12 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     const auction = await db.get<{
       id: string;
       teacher_account_number: string;
-      ec_type: EcType;
+      ec_type: AuctionType;
       quantity: number;
+      auction_currency: CurrencyCode | null;
+      starting_price: number | null;
       status: string;
+      highest_bid_amount: number | null;
       highest_bid_formative_eq: number | null;
     }>('SELECT * FROM ec_auctions WHERE id = ?', auctionId);
     if (!auction || auction.status !== 'open') {
@@ -1354,13 +1402,24 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
       return;
     }
 
-    // Check student extra credit purchase limit (cap) for mandatory 1 point
-    const holdings = await ensureUserHoldings(db, req.user!.account_number);
-    const purchased = auction.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
-    const cap = auction.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
-    if (purchased + 1 > cap) {
-      res.status(400).json({ error: `You have reached your ${auction.ec_type} extra credit limit (${cap}).` });
+    const isBrownPound = auction.ec_type === 'brown_pound';
+    if (isBrownPound && auction.auction_currency && currencyCode !== auction.auction_currency) {
+      const meta = CURRENCY_BY_CODE[auction.auction_currency];
+      res.status(400).json({
+        error: `This Brown Pound auction accepts bids in ${meta.name} (${meta.symbol}) only.`,
+      });
       return;
+    }
+
+    // Check student extra credit purchase limit (cap) for EC auctions only
+    if (!isBrownPound) {
+      const holdings = await ensureUserHoldings(db, req.user!.account_number);
+      const purchased = auction.ec_type === 'formative' ? holdings.formativePurchased : holdings.summativePurchased;
+      const cap = auction.ec_type === 'formative' ? holdings.formativeCap : holdings.summativeCap;
+      if (purchased + 1 > cap) {
+        res.status(400).json({ error: `You have reached your ${auction.ec_type} extra credit limit (${cap}).` });
+        return;
+      }
     }
 
     // No player may bid higher than they have in their account
@@ -1373,12 +1432,31 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
 
     const rates = await getCurrencyRates(db);
     const formativeEq = toFormativeEquivalent(rates, amount, currencyCode);
-    const currentHigh = auction.highest_bid_formative_eq ?? 0;
-    if (formativeEq <= currentHigh) {
-      res.status(400).json({
-        error: `Your bid must exceed the current highest bid (${currentHigh.toFixed(2)} Formative value).`,
-      });
-      return;
+
+    if (isBrownPound) {
+      const sym = CURRENCY_BY_CODE[currencyCode].symbol;
+      if (auction.highest_bid_amount === null) {
+        const minOpening = auction.starting_price ?? 0.01;
+        if (amount + 0.0001 < minOpening) {
+          res.status(400).json({
+            error: `Opening bid must be at least ${sym}${minOpening} (80% of current Brown Pound value).`,
+          });
+          return;
+        }
+      } else if (amount <= auction.highest_bid_amount) {
+        res.status(400).json({
+          error: `Your bid must exceed the current highest bid (${sym}${auction.highest_bid_amount}).`,
+        });
+        return;
+      }
+    } else {
+      const currentHigh = auction.highest_bid_formative_eq ?? 0;
+      if (formativeEq <= currentHigh) {
+        res.status(400).json({
+          error: `Your bid must exceed the current highest bid (${currentHigh.toFixed(2)} Formative value).`,
+        });
+        return;
+      }
     }
 
     const nowMs = Date.now();

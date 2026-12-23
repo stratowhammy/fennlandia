@@ -8,6 +8,7 @@ export type AppId =
   | 'calculus1-course';
 export type CurrencyCode = 'phi' | 'alpha' | 'delta' | 'zeta' | 'omega' | 'sigma';
 export type EcType = 'formative' | 'summative';
+export type AuctionType = 'formative' | 'summative' | 'brown_pound';
 
 export const CURRENCY_META: Record<CurrencyCode, { code: CurrencyCode; name: string; symbol: string; appId: AppId }> = {
   phi: { code: 'phi', name: 'Phi', symbol: 'φ', appId: 'financial-algebra' },
@@ -120,8 +121,10 @@ export interface EcMarketEntry {
 export interface EcAuction {
   id: string;
   teacher_account_number: string;
-  ec_type: EcType;
+  ec_type: AuctionType;
   quantity: number;
+  auction_currency?: CurrencyCode | null;
+  starting_price?: number | null;
   status: 'open' | 'settled' | 'cancelled';
   highest_bid_currency: CurrencyCode | null;
   highest_bid_amount: number | null;
@@ -152,7 +155,7 @@ export interface EcAuctionAllotment {
 
 export interface EcPriceHistoryRow {
   id: string;
-  ec_type: EcType;
+  ec_type: AuctionType;
   formative_value: number;
   event_label: string;
   created_at: string;
@@ -536,11 +539,19 @@ export const apiExchangeCurrency = (fromCurrency: CurrencyCode, toCurrency: Curr
     { method: 'POST', body: JSON.stringify({ fromCurrency, toCurrency, amount }) }
   );
 
-export const apiCreateAuction = (ecType: EcType, quantity = 1) =>
-  apiFetch<{ auction: EcAuction }>('/api/market/auctions', {
+export const apiCreateAuction = (
+  ecType: AuctionType,
+  options: number | { quantity?: number; currencyCode?: CurrencyCode; allCurrencies?: boolean } = {}
+) => {
+  const payload =
+    typeof options === 'number'
+      ? { ecType, quantity: options }
+      : { ecType, ...options };
+  return apiFetch<{ auction: EcAuction; auctions?: EcAuction[] }>('/api/market/auctions', {
     method: 'POST',
-    body: JSON.stringify({ ecType, quantity }),
+    body: JSON.stringify(payload),
   });
+};
 
 export const apiPlaceBid = (auctionId: string, currencyCode: CurrencyCode, amount: number) =>
   apiFetch<{ auction: EcAuction }>(`/api/market/auctions/${encodeURIComponent(auctionId)}/bid`, {
@@ -549,10 +560,19 @@ export const apiPlaceBid = (auctionId: string, currencyCode: CurrencyCode, amoun
   });
 
 export const apiSettleAuction = (auctionId: string) =>
-  apiFetch<{ status: string; winner?: string; paidCurrency?: CurrencyCode; paidAmount?: number; message?: string }>(
-    `/api/market/auctions/${encodeURIComponent(auctionId)}/settle`,
-    { method: 'POST' }
-  );
+  apiFetch<{
+    status: string;
+    ecType?: AuctionType;
+    auctionCurrency?: CurrencyCode;
+    closingPriceCurrency?: number;
+    newCurrencyRate?: number;
+    winner?: string;
+    paidCurrency?: CurrencyCode;
+    paidAmount?: number;
+    message?: string;
+  }>(`/api/market/auctions/${encodeURIComponent(auctionId)}/settle`, {
+    method: 'POST',
+  });
 
 export const apiSellExtraCredit = (ecType: EcType, quantity: number, receiveCurrency: CurrencyCode) =>
   apiFetch<{

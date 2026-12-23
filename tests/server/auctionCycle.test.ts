@@ -189,4 +189,146 @@ describe('Extra Credit 10-Min Auction Cycle, 30s +5% Auto-Bid, Allotments & Stor
     expect(p3.status).toBe(400);
     expect(String(p3.json!.error)).toContain('at most 2');
   });
+
+  it('runs Brown Pound (brownie) auctions starting at 80%, with 30s +5% auto-bids and live FX rate updates', async () => {
+    const teacherLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: { accountNumber: '800001', password: 'Teach2026' },
+    });
+    const teacherToken = teacherLogin.json!.token as string;
+
+    const clsRes = await req('/api/classes', {
+      method: 'POST',
+      token: teacherToken,
+      body: { name: 'Brown Pound Class', classSize: 3, prefix: '2888', sequential: true, enabledApps: ['financial-algebra'] },
+    });
+    const students = clsRes.json!.createdAccounts as Array<{ accountNumber: string; password: string }>;
+
+    for (const s of students) {
+      await creditWallet(db, s.accountNumber, 'phi', 1000);
+      await creditWallet(db, s.accountNumber, 'zeta', 1000);
+    }
+    const tokens: string[] = [];
+    for (const s of students) {
+      const lr = await req('/api/auth/login', {
+        method: 'POST',
+        body: { accountNumber: s.accountNumber, password: s.password },
+      });
+      tokens.push(lr.json!.token as string);
+    }
+
+    // 1. Open all 6 currency Brown Pound auctions at once — each must start at 80% of current value
+    const allBpRes = await req('/api/market/auctions', {
+      method: 'POST',
+      token: teacherToken,
+      body: { ecType: 'brown_pound', allCurrencies: true },
+    });
+    expect(allBpRes.status).toBe(201);
+    const createdAll = allBpRes.json!.auctions as Array<{
+      id: string;
+      ec_type: string;
+      auction_currency: string;
+      starting_price: number;
+      quantity: number;
+    }>;
+    expect(createdAll).toHaveLength(6);
+    expect(createdAll.every((a) => a.ec_type === 'brown_pound' && a.quantity === 1)).toBe(true);
+
+    // Check phi & zeta starting prices against their current rates
+    const mktBefore = await req('/api/market/overview', { token: teacherToken });
+    const ratesBefore = mktBefore.json!.rates as Array<{ currency_code: string; rate_per_formative: number }>;
+    const phiRateBefore = ratesBefore.find((r) => r.currency_code === 'phi')!.rate_per_formative;
+    const zetaRateBefore = ratesBefore.find((r) => r.currency_code === 'zeta')!.rate_per_formative;
+
+    const phiBp = createdAll.find((a) => a.auction_currency === 'phi')!;
+    const zetaBp = createdAll.find((a) => a.auction_currency === 'zeta')!;
+    expect(phiBp.starting_price).toBeCloseTo(Math.round(phiRateBefore * 0.8 * 100) / 100, 2);
+    expect(zetaBp.starting_price).toBeCloseTo(Math.round(zetaRateBefore * 0.8 * 100) / 100, 2);
+
+    // 2. Reject wrong currency bid and bid below 80% starting price
+    const wrongCur = await req(`/api/market/auctions/${phiBp.id}/bid`, {
+      method: 'POST',
+      token: tokens[0],
+      body: { currencyCode: 'zeta', amount: 500 },
+    });
+    expect(wrongCur.status).toBe(400);
+
+    const lowBid = await req(`/api/market/auctions/${phiBp.id}/bid`, {
+      method: 'POST',
+      token: tokens[0],
+      body: { currencyCode: 'phi', amount: phiBp.starting_price - 1 },
+    });
+    expect(lowBid.status).toBe(400);
+
+    // 3. Test 30s +5% automated bidding rule on a separate single Brown Pound auction
+    const singleBpRes = await req('/api/market/auctions', {
+      method: 'POST',
+      token: teacherToken,
+      body: { ecType: 'brown_pound', currencyCode: 'phi' },
+    });
+    expect(singleBpRes.status).toBe(201);
+    const singleBp = singleBpRes.json!.auction as { id: string; starting_price: number };
+    const openBid = await req(`/api/market/auctions/${singleBp.id}/bid`, {
+      method: 'POST',
+      token: tokens[0],
+      body: { currencyCode: 'phi', amount: singleBp.starting_price },
+    });
+    expect(openBid.status).toBe(201);
+    const nextAutoAt = new Date((openBid.json!.auction as { next_auto_bid_at: string }).next_auto_bid_at).getTime();
+    await tickAuctions(db, nextAutoAt + 1000);
+    const afterAuto = db
+      .prepare('SELECT highest_bidder, highest_bid_amount FROM ec_auctions WHERE id = ?')
+      .get(singleBp.id) as { highest_bidder: string; highest_bid_amount: number };
+    expect(afterAuto.highest_bidder).toBe('AUTO-BOT');
+    expect(afterAuto.highest_bid_amount).toBeCloseTo(Math.round(singleBp.starting_price * 1.05 * 100) / 100, 2);
+
+    // 4. Bid on phiBp and zetaBp above their 80% starting prices -> top-3 avg establishes live FX rate
+    const pBase = Math.ceil(phiBp.starting_price) + 10;
+    const zBase = Math.ceil(zetaBp.starting_price) + 10;
+    const p1 = await req(`/api/market/auctions/${phiBp.id}/bid`, { method: 'POST', token: tokens[0], body: { currencyCode: 'phi', amount: pBase } });
+    const p2 = await req(`/api/market/auctions/${phiBp.id}/bid`, { method: 'POST', token: tokens[1], body: { currencyCode: 'phi', amount: pBase + 10 } });
+    const p3 = await req(`/api/market/auctions/${phiBp.id}/bid`, { method: 'POST', token: tokens[2], body: { currencyCode: 'phi', amount: pBase + 20 } });
+    expect(p1.status).toBe(201);
+    expect(p2.status).toBe(201);
+    expect(p3.status).toBe(201);
+
+    const z1 = await req(`/api/market/auctions/${zetaBp.id}/bid`, { method: 'POST', token: tokens[0], body: { currencyCode: 'zeta', amount: zBase } });
+    const z2 = await req(`/api/market/auctions/${zetaBp.id}/bid`, { method: 'POST', token: tokens[1], body: { currencyCode: 'zeta', amount: zBase + 20 } });
+    const z3 = await req(`/api/market/auctions/${zetaBp.id}/bid`, { method: 'POST', token: tokens[2], body: { currencyCode: 'zeta', amount: zBase + 40 } });
+    expect(z1.status).toBe(201);
+    expect(z2.status).toBe(201);
+    expect(z3.status).toBe(201);
+
+    const expectedPhiRate = pBase + 10; // avg(pBase, pBase+10, pBase+20)
+    const expectedZetaRate = zBase + 20; // avg(zBase, zBase+20, zBase+40)
+
+    const settlePhi = await req(`/api/market/auctions/${phiBp.id}/settle`, { method: 'POST', token: teacherToken });
+    expect(settlePhi.status).toBe(200);
+    expect(settlePhi.json!.closingPriceCurrency).toBeCloseTo(expectedPhiRate, 2);
+    expect(settlePhi.json!.newCurrencyRate).toBeCloseTo(expectedPhiRate, 2);
+    expect(settlePhi.json!.winner).toBe(students[2].accountNumber);
+
+    const settleZeta = await req(`/api/market/auctions/${zetaBp.id}/settle`, { method: 'POST', token: teacherToken });
+    expect(settleZeta.status).toBe(200);
+    expect(settleZeta.json!.closingPriceCurrency).toBeCloseTo(expectedZetaRate, 2);
+    expect(settleZeta.json!.newCurrencyRate).toBeCloseTo(expectedZetaRate, 2);
+
+    // 5. Verify pending redemption record created for brownie winner
+    const redemptions = await req('/api/store/redemptions', { token: teacherToken });
+    const brownieRdm = (redemptions.json!.redemptions as Array<{ item_title: string; student_account_number: string; status: string }>).find(
+      (r) => r.item_title === 'Brown Pound (Brownie Auction Winner)' && r.student_account_number === students[2].accountNumber
+    );
+    expect(brownieRdm).toBeDefined();
+    expect(brownieRdm!.status).toBe('pending');
+
+    // 6. Verify currency exchange now reflects the Brown Pound rates
+    const expectedReceived = Math.round(((10 / expectedPhiRate) * expectedZetaRate) * 100) / 100;
+    const exRes = await req('/api/market/exchange', {
+      method: 'POST',
+      token: tokens[0],
+      body: { fromCurrency: 'phi', toCurrency: 'zeta', amount: 10 },
+    });
+    expect(exRes.status).toBe(200);
+    expect(exRes.json!.received).toBeCloseTo(expectedReceived, 2);
+  });
 });

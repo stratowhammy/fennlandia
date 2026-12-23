@@ -19,6 +19,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  ALL_CURRENCY_CODES,
+  CURRENCY_META,
   apiAddClassAccounts,
   apiAdminOverview,
   apiCreateAuction,
@@ -51,9 +53,11 @@ import {
   formatMoney,
   type AppCatalogEntry,
   type AppId,
+  type AuctionType,
   type ClassroomSummary,
+  type CurrencyCode,
+  type CurrencyRate,
   type EcAuction,
-  type EcType,
   type ManagedStudentRow,
   type PlatformUser,
   type PointRule,
@@ -123,7 +127,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   // Auctions & EC Caps state
   const [auctions, setAuctions] = useState<EcAuction[]>([]);
-  const [newAucType, setNewAucType] = useState<EcType>('formative');
+  const [currencyRates, setCurrencyRates] = useState<CurrencyRate[]>([]);
+  const [newAucType, setNewAucType] = useState<AuctionType>('formative');
+  const [newAucCurrency, setNewAucCurrency] = useState<CurrencyCode>('phi');
 
   // Analytics
   const [analyticsAcctNum, setAnalyticsAcctNum] = useState('');
@@ -194,6 +200,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const loadAuctions = async () => {
     const mRes = await apiGetMarketOverview();
     setAuctions(mRes.auctions);
+    setCurrencyRates(mRes.rates ?? []);
   };
 
   const loadAdmin = async () => {
@@ -1291,83 +1298,191 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           </div>
         )}
 
-        {/* TAB 3B: EXTRA CREDIT AUCTIONS & CAPS */}
+        {/* TAB 3B: EXTRA CREDIT & BROWN POUND AUCTIONS */}
         {activeTab === 'auctions' && (
           <div className="space-y-4">
             <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <Gavel className="w-4 h-4 text-indigo-600" /> Open a New Extra Credit Auction (10 Minutes • 12 Points Pool)
-              </h2>
-              <p className="text-xs text-slate-600">
-                Top 3 bidders split up to 12 points (1st: up to 5, 2nd: up to 4, 3rd: up to 3; 1 mandatory each) at the average of the top 3 bids. Every 30s without a bid adds a +5% automated bid. Leftover points + 20 go to the store at +25% markup (max 2 per student per cycle).
-              </p>
-              <div className="flex flex-wrap items-end gap-2 text-xs">
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Type</label>
-                  <select
-                    value={newAucType}
-                    onChange={(e) => setNewAucType(e.target.value as EcType)}
-                    className="rounded border border-slate-300 px-3 py-1.5 bg-white"
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <Gavel className="w-4 h-4 text-indigo-600" /> Open a New Auction (10 Minutes)
+                </h2>
+                <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setNewAucType('formative')}
+                    className={`px-3 py-1.5 rounded-md font-bold transition cursor-pointer ${
+                      newAucType === 'formative'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
                   >
-                    <option value="formative">Formative Extra Credit</option>
-                    <option value="summative">Summative Extra Credit</option>
-                  </select>
+                    1 Formative Extra Credit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewAucType('brown_pound')}
+                    className={`px-3 py-1.5 rounded-md font-bold transition cursor-pointer ${
+                      newAucType === 'brown_pound'
+                        ? 'bg-amber-700 text-white shadow-xs'
+                        : 'text-slate-700 hover:bg-white'
+                    }`}
+                  >
+                    Brown Pound (Brownie Auction)
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await apiCreateAuction(newAucType, 12);
-                      flash(`Opened 10-minute ${newAucType} extra credit auction (12 pts pool).`);
-                      await loadAuctions();
-                    } catch (err) {
-                      flash((err as Error).message);
-                    }
-                  }}
-                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
-                >
-                  Open 10-Min Auction
-                </button>
               </div>
 
-              <div className="divide-y divide-slate-100">
-                {auctions.map((a) => (
-                  <div key={a.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              {newAucType === 'brown_pound' ? (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-600">
+                    Auction 1 <strong>Brown Pound</strong> (brownie) per currency. Bidding starts at{' '}
+                    <strong>80% of that currency&apos;s current Brown Pound value</strong>, with the same 10-minute window and 30-second +5% automated bids. Closing price sets that currency&apos;s live exchange rate.
+                  </p>
+                  <div className="flex flex-wrap items-end gap-2 text-xs">
                     <div>
-                      <span className="font-bold capitalize text-slate-900">
-                        {a.quantity} {a.ec_type} Extra Credit
-                      </span>{' '}
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                        a.status === 'open' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
-                      }`}>
-                        {a.status}
-                      </span>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
-                        {a.highest_bidder && a.highest_bid_currency && a.highest_bid_amount
-                          ? `Highest bid: ${formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by ${a.highest_bidder === 'AUTO-BOT' ? 'Auto-Bid (+5%)' : `#${a.highest_bidder}`}`
-                          : 'No bids yet'}
-                        {a.closing_price_formative !== null && ` • Avg Top 3 Close: ${a.closing_price_formative.toFixed(2)} • Retail (+25%): ${(a.retail_price_formative ?? 0).toFixed(2)}`}
-                      </div>
-                    </div>
-                    {a.status === 'open' && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await apiSettleAuction(a.id);
-                            flash(res.winner ? `Auction won by #${res.winner}!` : res.message ?? 'Auction settled.');
-                            await loadAuctions();
-                          } catch (err) {
-                            flash((err as Error).message);
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">Currency</label>
+                      <select
+                        value={newAucCurrency}
+                        onChange={(e) => setNewAucCurrency(e.target.value as CurrencyCode)}
+                        className="rounded border border-slate-300 px-3 py-1.5 bg-white font-semibold"
                       >
-                        Close & Award Winner
-                      </button>
-                    )}
+                        {ALL_CURRENCY_CODES.map((c) => {
+                          const curRate = currencyRates.find((r) => r.currency_code === c)?.rate_per_formative ?? 50;
+                          const startAt = Math.max(0.01, Math.round(curRate * 0.8 * 100) / 100);
+                          return (
+                            <option key={c} value={c}>
+                              {CURRENCY_META[c].symbol} {CURRENCY_META[c].name} — now {formatMoney(c, curRate)} (starts {formatMoney(c, startAt)})
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await apiCreateAuction('brown_pound', { currencyCode: newAucCurrency });
+                          const start = res.auction.starting_price ?? 0;
+                          flash(
+                            `Opened Brown Pound (${CURRENCY_META[newAucCurrency].name}) auction starting at ${formatMoney(newAucCurrency, start)} (80%).`
+                          );
+                          await loadAuctions();
+                        } catch (err) {
+                          flash((err as Error).message);
+                        }
+                      }}
+                      className="px-4 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-bold cursor-pointer"
+                    >
+                      Open Brown Pound ({CURRENCY_META[newAucCurrency].symbol})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await apiCreateAuction('brown_pound', { allCurrencies: true });
+                          flash('Opened Brown Pound auctions for all 6 currencies at 80% of each currency’s current value.');
+                          await loadAuctions();
+                        } catch (err) {
+                          flash((err as Error).message);
+                        }
+                      }}
+                      className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer"
+                    >
+                      Open All 6 Currency Auctions
+                    </button>
                   </div>
-                ))}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-600">
+                    Top 3 bidders split up to 12 Formative extra credit points (1st: up to 5, 2nd: up to 4, 3rd: up to 3; 1 mandatory each) at the average of the top 3 bids. Every 30s without a bid adds a +5% automated bid. Leftover points + 20 go to the store at +25% markup (max 2 per student per cycle).
+                  </p>
+                  <div className="flex flex-wrap items-end gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await apiCreateAuction('formative', { quantity: 12 });
+                          flash('Opened 10-minute Formative extra credit auction (12 pts pool).');
+                          await loadAuctions();
+                        } catch (err) {
+                          flash((err as Error).message);
+                        }
+                      }}
+                      className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                    >
+                      Open 10-Min Formative Auction
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="divide-y divide-slate-100">
+                {auctions.map((a) => {
+                  const isBp = a.ec_type === 'brown_pound';
+                  const bpCur = (a.auction_currency ?? 'phi') as CurrencyCode;
+                  return (
+                    <div key={a.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span className="font-bold text-slate-900">
+                          {isBp ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>Brown Pound (Brownie) — {CURRENCY_META[bpCur].symbol} {CURRENCY_META[bpCur].name}</span>
+                            </span>
+                          ) : (
+                            <span className="capitalize">{a.quantity} {a.ec_type} Extra Credit</span>
+                          )}
+                        </span>{' '}
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                          a.status === 'open' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
+                        }`}>
+                          {a.status}
+                        </span>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {isBp && a.starting_price != null && (
+                            <span className="mr-2 font-semibold text-amber-800">
+                              Starts at {formatMoney(bpCur, a.starting_price)} (80%)
+                            </span>
+                          )}
+                          {a.highest_bidder && a.highest_bid_currency && a.highest_bid_amount
+                            ? `Highest bid: ${formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by ${a.highest_bidder === 'AUTO-BOT' ? 'Auto-Bid (+5%)' : `#${a.highest_bidder}`}`
+                            : 'No bids yet'}
+                          {isBp && a.closing_price_formative !== null && (
+                            <span> • New Rate: 1 Brown Pound = {formatMoney(bpCur, a.closing_price_formative)}</span>
+                          )}
+                          {!isBp && a.closing_price_formative !== null && (
+                            <span> • Avg Top 3 Close: {a.closing_price_formative.toFixed(2)} • Retail (+25%): {(a.retail_price_formative ?? 0).toFixed(2)}</span>
+                          )}
+                        </div>
+                      </div>
+                      {a.status === 'open' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await apiSettleAuction(a.id);
+                              if (res.ecType === 'brown_pound' && res.auctionCurrency && res.newCurrencyRate !== undefined) {
+                                flash(
+                                  res.winner
+                                    ? `Brown Pound won by #${res.winner}! New rate: 1 Brown Pound = ${formatMoney(res.auctionCurrency, res.newCurrencyRate)}.`
+                                    : `Brown Pound settled. New rate: 1 Brown Pound = ${formatMoney(res.auctionCurrency, res.newCurrencyRate)}.`
+                                );
+                              } else {
+                                flash(res.winner ? `Auction won by #${res.winner}!` : res.message ?? 'Auction settled.');
+                              }
+                              await loadAuctions();
+                            } catch (err) {
+                              flash((err as Error).message);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                        >
+                          Close & Award Winner
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
 

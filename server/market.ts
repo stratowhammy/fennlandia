@@ -9,6 +9,7 @@ import {
 import { asDbClient, type DbClient } from './dbAdapter';
 
 export type EcType = 'formative' | 'summative';
+export type AuctionType = 'formative' | 'summative' | 'brown_pound';
 
 export interface CurrencyRateRow {
   currency_code: CurrencyCode;
@@ -398,6 +399,7 @@ export async function sellExtraCredit(
 export const AUCTION_DURATION_MS = 10 * 60 * 1000; // 10 minutes
 export const AUTO_BID_INTERVAL_MS = 30 * 1000; // 30 seconds
 export const AUTO_BID_MULTIPLIER = 1.05; // +5% exact
+export const BROWN_POUND_START_RATIO = 0.8; // Start brownie auction at 80% of current value
 export const PODIUM_ALLOTMENTS = [5, 4, 3] as const; // 12 total EC points
 export const STORE_BASE_EC_STOCK = 20;
 export const STORE_RETAIL_MARKUP = 1.25; // +25% retail markup
@@ -479,8 +481,10 @@ export async function settleAuction(dbOrClient: DbClient | DatabaseSync, auction
   const auction = await db.get<{
     id: string;
     teacher_account_number: string;
-    ec_type: EcType;
+    ec_type: AuctionType;
     quantity: number;
+    auction_currency: CurrencyCode | null;
+    starting_price: number | null;
     status: string;
   }>('SELECT * FROM ec_auctions WHERE id = ?', auctionId);
 
@@ -497,6 +501,121 @@ export async function settleAuction(dbOrClient: DbClient | DatabaseSync, auction
     is_automated: number;
     created_at: string;
   }>('SELECT * FROM ec_bids WHERE auction_id = ? ORDER BY formative_equivalent DESC, created_at ASC', auctionId);
+
+  if (auction.ec_type === 'brown_pound') {
+    if (allBids.length === 0) {
+      await db.run("UPDATE ec_auctions SET status = 'cancelled', settled_at = ? WHERE id = ?", now, auctionId);
+      return { ok: true as const, status: 'cancelled' as const, message: 'No bids placed — Brown Pound auction closed.' };
+    }
+
+    const curCode: CurrencyCode =
+      auction.auction_currency && isValidCurrencyCode(auction.auction_currency)
+        ? auction.auction_currency
+        : allBids[0].currency_code;
+    const sym = CURRENCY_BY_CODE[curCode].symbol;
+    const top3ForPrice = allBids.slice(0, 3);
+    const closingAmountCurrency = Math.max(
+      1,
+      round2(top3ForPrice.reduce((sum, b) => sum + b.amount, 0) / top3ForPrice.length)
+    );
+    const closingPriceFormative =
+      Math.round(
+        (top3ForPrice.reduce((sum, b) => sum + b.formative_equivalent, 0) / top3ForPrice.length) * 10000
+      ) / 10000;
+
+    // Closing price of this currency's Brown Pound auction establishes its live exchange rate
+    await db.run(
+      'UPDATE currency_rates SET rate_per_formative = ?, updated_at = ? WHERE currency_code = ?',
+      closingAmountCurrency,
+      now,
+      curCode
+    );
+
+    const topBid = allBids[0];
+    let winnerAccount: string | undefined;
+    const winners: Array<{
+      accountNumber: string;
+      rank: number;
+      maxAllotment: number;
+      mandatoryBought: number;
+      isAutomated: boolean;
+    }> = [];
+
+    if (topBid.is_automated === 1) {
+      winners.push({
+        accountNumber: 'AUTO-BOT',
+        rank: 1,
+        maxAllotment: 1,
+        mandatoryBought: 1,
+        isAutomated: true,
+      });
+    } else {
+      const deb = await debitWallet(db, topBid.account_number, curCode, closingAmountCurrency);
+      if (deb.ok) {
+        winnerAccount = topBid.account_number;
+        await db.run(
+          `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+           VALUES (?, ?, 'market', NULL, ?, ?, ?, ?)`,
+          `pt-${crypto.randomBytes(6).toString('hex')}`,
+          topBid.account_number,
+          curCode,
+          -closingAmountCurrency,
+          `Won Brown Pound (Brownie) auction (${sym}${closingAmountCurrency})`,
+          now
+        );
+        await db.run(
+          `INSERT INTO store_redemptions (id, item_id, item_title, cost_points, currency_code, paid_amount, student_account_number, teacher_account_number, status, created_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL)`,
+          `rdm-${crypto.randomBytes(6).toString('hex')}`,
+          auction.id,
+          'Brown Pound (Brownie Auction Winner)',
+          Math.max(1, Math.round(closingAmountCurrency)),
+          curCode,
+          closingAmountCurrency,
+          topBid.account_number,
+          auction.teacher_account_number,
+          now
+        );
+        winners.push({
+          accountNumber: topBid.account_number,
+          rank: 1,
+          maxAllotment: 1,
+          mandatoryBought: 1,
+          isAutomated: false,
+        });
+      }
+    }
+
+    await db.run(
+      `UPDATE ec_auctions
+       SET status = 'settled', closing_price_formative = ?, retail_price_formative = NULL, store_item_id = NULL, next_auto_bid_at = NULL, settled_at = ?
+       WHERE id = ?`,
+      closingAmountCurrency,
+      now,
+      auctionId
+    );
+
+    await db.run(
+      `INSERT INTO ec_price_history (id, ec_type, formative_value, event_label, created_at)
+       VALUES (?, 'brown_pound', ?, ?, ?)`,
+      `hist-${crypto.randomBytes(6).toString('hex')}`,
+      closingAmountCurrency,
+      `Brown Pound (${CURRENCY_BY_CODE[curCode].name}) closed at ${sym}${closingAmountCurrency}`,
+      now
+    );
+
+    return {
+      ok: true as const,
+      status: 'settled' as const,
+      ecType: 'brown_pound' as const,
+      auctionCurrency: curCode,
+      closingPriceCurrency: closingAmountCurrency,
+      closingPriceFormative,
+      newCurrencyRate: closingAmountCurrency,
+      winners,
+      winner: winnerAccount,
+    };
+  }
 
   if (allBids.length === 0) {
     await db.run("UPDATE ec_auctions SET status = 'cancelled', settled_at = ? WHERE id = ?", now, auctionId);

@@ -514,6 +514,8 @@ export async function buildBackupExport(
     teacher_account_number: string;
     ec_type: string;
     quantity: number;
+    auction_currency: string | null;
+    starting_price: number | null;
     status: string;
     highest_bid_currency: string | null;
     highest_bid_amount: number | null;
@@ -527,7 +529,7 @@ export async function buildBackupExport(
     ends_at: string | null;
     settled_at: string | null;
   }>(
-    `SELECT id, teacher_account_number, ec_type, quantity, status,
+    `SELECT id, teacher_account_number, ec_type, quantity, auction_currency, starting_price, status,
             highest_bid_currency, highest_bid_amount, highest_bid_formative_eq,
             highest_bidder, next_auto_bid_at, closing_price_formative,
             retail_price_formative, store_item_id, created_at, ends_at, settled_at
@@ -569,6 +571,8 @@ export async function buildBackupExport(
       teacherAccountNumber: a.teacher_account_number,
       ecType: a.ec_type,
       quantity: a.quantity,
+      auctionCurrency: a.auction_currency,
+      startingPrice: a.starting_price,
       status: a.status,
       highestBidCurrency: a.highest_bid_currency,
       highestBidAmount: a.highest_bid_amount,

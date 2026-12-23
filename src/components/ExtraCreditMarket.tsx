@@ -114,11 +114,15 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
   };
 
   const handleBid = async (auction: EcAuction) => {
-    const cur = bidCurrency[auction.id] ?? 'phi';
+    const isBp = auction.ec_type === 'brown_pound';
+    const cur = isBp && auction.auction_currency
+      ? auction.auction_currency
+      : (bidCurrency[auction.id] ?? 'phi');
     const amt = Number(bidAmount[auction.id]);
     try {
       await apiPlaceBid(auction.id, cur, amt);
-      flash(true, `Bid placed: ${formatMoney(cur, amt)} on ${auction.quantity} ${auction.ec_type} extra credit.`);
+      const label = isBp ? 'Brown Pound (Brownie)' : `${auction.quantity} ${auction.ec_type} extra credit`;
+      flash(true, `Bid placed: ${formatMoney(cur, amt)} on ${label}.`);
       setBidAmount((prev) => ({ ...prev, [auction.id]: '' }));
       await loadMarket();
     } catch (err) {
@@ -205,7 +209,7 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
               <div className="text-lg font-black font-mono text-indigo-800 mt-0.5">
                 {formatMoney(code, wallets[code])}
               </div>
-              <div className="text-[10px] text-slate-400">1 Form ≈ {CURRENCY_META[code].symbol}{getRate(code)}</div>
+              <div className="text-[10px] text-slate-400">1 Brown Pound ≈ {CURRENCY_META[code].symbol}{getRate(code)}</div>
             </div>
           ))}
           <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 shadow-xs">
@@ -234,7 +238,7 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
           {/* Open Auctions */}
           <section className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-              <Gavel className="w-4 h-4 text-indigo-600" /> Extra Credit Auctions (10-min Window • 12 pts Pool)
+              <Gavel className="w-4 h-4 text-indigo-600" /> Live Auctions (Formative EC & Brown Pound)
             </h2>
             {auctions.filter((a) => a.status === 'open').length === 0 ? (
               <p className="text-xs text-slate-500">No open auctions right now. Check back when your teacher opens one.</p>
@@ -242,64 +246,105 @@ export const ExtraCreditMarket: React.FC<ExtraCreditMarketProps> = ({
               <div className="space-y-2.5">
                 {auctions
                   .filter((a) => a.status === 'open')
-                  .map((a) => (
-                    <div key={a.id} className="border border-slate-200 rounded-lg p-3 space-y-2 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-bold text-slate-900 capitalize">
-                          {a.ec_type} Extra Credit (12 pts: Top 3 win 5 / 4 / 3)
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold font-mono">
-                          Closes in {formatCountdown(a.ends_at)}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
-                        <span>
-                          Highest bid:{' '}
-                          {a.highest_bidder && a.highest_bid_currency && a.highest_bid_amount ? (
-                            <strong className="font-mono text-slate-900">
-                              {formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by {a.highest_bidder === 'AUTO-BOT' ? 'Auto-Bid (+5%)' : `#${a.highest_bidder}`}
-                            </strong>
-                          ) : (
-                            'No bids yet'
-                          )}
-                        </span>
-                        {a.next_auto_bid_at && (
-                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[10px] font-bold">
-                            Auto-bid +5% in {formatCountdown(a.next_auto_bid_at)}
+                  .map((a) => {
+                    const isBp = a.ec_type === 'brown_pound';
+                    const bpCur = (a.auction_currency ?? 'phi') as CurrencyCode;
+                    const chosenCur = isBp ? bpCur : (bidCurrency[a.id] ?? 'phi');
+                    const minHint = isBp
+                      ? a.highest_bid_amount !== null
+                        ? `> ${formatMoney(bpCur, a.highest_bid_amount)}`
+                        : `Min ${formatMoney(bpCur, a.starting_price ?? 0.01)}`
+                      : 'Bid amount';
+                    return (
+                      <div
+                        key={a.id}
+                        className={`border rounded-lg p-3 space-y-2 text-xs ${
+                          isBp ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                            {isBp ? (
+                              <>
+                                <span className="px-2 py-0.5 rounded bg-amber-700 text-white text-[10px] font-bold">
+                                  Brown Pound
+                                </span>
+                                <span>Brownie Auction — {CURRENCY_META[bpCur].symbol} {CURRENCY_META[bpCur].name}</span>
+                              </>
+                            ) : (
+                              <span className="capitalize">
+                                {a.ec_type} Extra Credit (12 pts: Top 3 win 5 / 4 / 3)
+                              </span>
+                            )}
                           </span>
-                        )}
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold font-mono">
+                            Closes in {formatCountdown(a.ends_at)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                          <span>
+                            {a.highest_bidder && a.highest_bid_currency && a.highest_bid_amount ? (
+                              <>
+                                Highest bid:{' '}
+                                <strong className="font-mono text-slate-900">
+                                  {formatMoney(a.highest_bid_currency, a.highest_bid_amount)} by{' '}
+                                  {a.highest_bidder === 'AUTO-BOT' ? 'Auto-Bid (+5%)' : `#${a.highest_bidder}`}
+                                </strong>
+                              </>
+                            ) : isBp && a.starting_price != null ? (
+                              <span>
+                                No bids yet — <strong className="font-mono text-amber-900">Starts at {formatMoney(bpCur, a.starting_price)}</strong> (80% of Brown Pound value)
+                              </span>
+                            ) : (
+                              'No bids yet'
+                            )}
+                          </span>
+                          {a.next_auto_bid_at && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[10px] font-bold">
+                              Auto-bid +5% in {formatCountdown(a.next_auto_bid_at)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex gap-2">
+                          {isBp ? (
+                            <span className="inline-flex items-center rounded border border-amber-300 bg-white px-2.5 py-1.5 font-semibold text-amber-900">
+                              {CURRENCY_META[bpCur].symbol} {CURRENCY_META[bpCur].name}
+                            </span>
+                          ) : (
+                            <select
+                              value={chosenCur}
+                              onChange={(e) => setBidCurrency((p) => ({ ...p, [a.id]: e.target.value as CurrencyCode }))}
+                              className="rounded border border-slate-300 px-2 py-1.5 bg-white font-semibold"
+                            >
+                              {ALL_CURRENCY_CODES.map((c) => (
+                                <option key={c} value={c}>
+                                  {CURRENCY_META[c].symbol} {CURRENCY_META[c].name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            placeholder={minHint}
+                            value={bidAmount[a.id] ?? ''}
+                            onChange={(e) => setBidAmount((p) => ({ ...p, [a.id]: e.target.value }))}
+                            className="flex-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleBid(a)}
+                            className={`px-3 py-1.5 rounded text-white font-bold cursor-pointer ${
+                              isBp ? 'bg-amber-700 hover:bg-amber-800' : 'bg-indigo-600 hover:bg-indigo-700'
+                            }`}
+                          >
+                            Place Bid
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex gap-2">
-                        <select
-                          value={bidCurrency[a.id] ?? 'phi'}
-                          onChange={(e) => setBidCurrency((p) => ({ ...p, [a.id]: e.target.value as CurrencyCode }))}
-                          className="rounded border border-slate-300 px-2 py-1.5 bg-white font-semibold"
-                        >
-                          {ALL_CURRENCY_CODES.map((c) => (
-                            <option key={c} value={c}>
-                              {CURRENCY_META[c].symbol} {CURRENCY_META[c].name}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="number"
-                          step="any"
-                          min="0.01"
-                          placeholder="Bid amount"
-                          value={bidAmount[a.id] ?? ''}
-                          onChange={(e) => setBidAmount((p) => ({ ...p, [a.id]: e.target.value }))}
-                          className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleBid(a)}
-                          className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
-                        >
-                          Place Bid
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
               </div>
             )}
 
