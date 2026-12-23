@@ -7,6 +7,7 @@ import {
   APP_CATALOG,
   CURRENCY_BY_APP,
   CURRENCY_BY_CODE,
+  addMonthsIso,
   escapeCsvCell,
   generateAlphanumericPassword,
   generateSessionToken,
@@ -14,11 +15,19 @@ import {
   hashPassword,
   isValidAccountNumber,
   isValidAlphanumericPassword,
+  purgeExpiredClassNotes,
   verifyPassword,
   type AppId,
   type CurrencyCode,
   type UserRole,
 } from './db';
+import {
+  appendPdfBuffers,
+  buildPdfFromUploads,
+  isJpegBuffer,
+  isPdfBuffer,
+  mergeSubmissionsToPdf,
+} from './pdfTools';
 import { asDbClient, type DbClient } from './dbAdapter';
 import { buildBackupExport } from './exports';
 import {
@@ -67,6 +76,10 @@ interface ClassRow {
   teacher_account_number: string;
   enabled_apps_json: string;
   created_at: string;
+  notes_expires_at: string | null;
+  notes_expiration_enabled: number;
+  archived: number;
+  archived_at: string | null;
 }
 
 interface AuthedRequest extends Request {
@@ -154,7 +167,11 @@ async function sanitizeUser(db: DbClient, user: UserRow) {
 export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
   const db = asDbClient(dbOrSqlite);
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  const defaultJsonParser = express.json({ limit: '2mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/submissions/pdf') return next();
+    return defaultJsonParser(req, res, next);
+  });
   const setRooms = createSetRoomManager(db);
 
   const requireAuth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
@@ -396,6 +413,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
 
   // ---- Classes & Student Accounts (Teacher scoped to own classes; Admin sees all) ----
   app.get('/api/classes', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    await purgeExpiredClassNotes(db);
     const rows =
       req.user!.role === 'admin'
         ? await db.all<ClassRow>('SELECT * FROM classes ORDER BY created_at DESC')
@@ -417,6 +435,10 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         enabledApps: parseAppList(c.enabled_apps_json),
         studentCount: Number(cnt?.c ?? 0),
         createdAt: c.created_at,
+        notesExpiresAt: c.notes_expires_at,
+        notesExpirationEnabled: Number(c.notes_expiration_enabled ?? 1) === 1,
+        archived: Number(c.archived ?? 0) === 1,
+        archivedAt: c.archived_at,
       });
     }
     res.json({ classes });
@@ -435,15 +457,17 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     const enabledApps = rawApps.filter((id: string): id is AppId => (ALL_APP_IDS as readonly string[]).includes(id));
 
     const now = new Date().toISOString();
+    const notesExpiresAt = addMonthsIso(now, 6);
     const classId = `cls-${crypto.randomBytes(6).toString('hex')}`;
     await db.run(
-      `INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived, archived_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 0, NULL)`,
       classId,
       name,
       req.user!.account_number,
       JSON.stringify(enabledApps),
-      now
+      now,
+      notesExpiresAt
     );
 
     const createdAccounts: Array<{ accountNumber: string; password: string }> = [];
@@ -473,8 +497,72 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         enabledApps,
         studentCount: createdAccounts.length,
         createdAt: now,
+        notesExpiresAt,
+        notesExpirationEnabled: true,
+        archived: false,
+        archivedAt: null,
       },
       createdAccounts,
+    });
+  });
+
+  app.put('/api/classes/:classId/expiration', requireAuth, requireRole('teacher', 'admin'), async (req: AuthedRequest, res) => {
+    const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', String(req.params.classId));
+    if (!cls) {
+      res.status(404).json({ error: 'Class not found.' });
+      return;
+    }
+    if (!canManageClass(req.user!, cls)) {
+      res.status(403).json({ error: 'You do not manage this class.' });
+      return;
+    }
+
+    const enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : Number(cls.notes_expiration_enabled ?? 1) === 1;
+    let nextExpiresAt: string | null = cls.notes_expires_at;
+
+    if (req.body?.expiresAt !== undefined) {
+      const raw = req.body.expiresAt === null ? '' : String(req.body.expiresAt).trim();
+      if (!raw) {
+        nextExpiresAt = enabled ? addMonthsIso(cls.created_at, 6) : null;
+      } else {
+        const isoCandidate = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T23:59:59.999Z` : raw;
+        const parsed = new Date(isoCandidate);
+        if (Number.isNaN(parsed.getTime())) {
+          res.status(400).json({ error: 'Invalid expiration date.' });
+          return;
+        }
+        nextExpiresAt = parsed.toISOString();
+      }
+    } else if (enabled && !nextExpiresAt) {
+      nextExpiresAt = addMonthsIso(cls.created_at, 6);
+    }
+
+    let nextArchived = Number(cls.archived ?? 0);
+    let nextArchivedAt: string | null = cls.archived_at;
+    if (req.body?.archived === false) {
+      nextArchived = 0;
+      nextArchivedAt = null;
+    }
+
+    await db.run(
+      'UPDATE classes SET notes_expiration_enabled = ?, notes_expires_at = ?, archived = ?, archived_at = ? WHERE id = ?',
+      enabled ? 1 : 0,
+      nextExpiresAt,
+      nextArchived,
+      nextArchivedAt,
+      cls.id
+    );
+
+    const updated = (await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', cls.id))!;
+    res.json({
+      class: {
+        id: updated.id,
+        name: updated.name,
+        notesExpiresAt: updated.notes_expires_at,
+        notesExpirationEnabled: Number(updated.notes_expiration_enabled ?? 1) === 1,
+        archived: Number(updated.archived ?? 0) === 1,
+        archivedAt: updated.archived_at,
+      },
     });
   });
 
@@ -1747,44 +1835,147 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
 
   app.post(
     '/api/submissions/pdf',
-    express.json({ limit: '15mb' }),
+    express.json({ limit: '30mb' }),
     requireAuth,
     async (req: AuthedRequest, res) => {
       const appId = String(req.body?.appId ?? '').trim();
       const sectionId = String(req.body?.sectionId ?? '').trim().slice(0, 80);
       const sectionTitle = String(req.body?.sectionTitle ?? '').trim().slice(0, 160);
-      const filename = sanitizePdfFilename(String(req.body?.filename ?? 'paper-work.pdf'));
       const studentNote = String(req.body?.studentNote ?? '').trim().slice(0, 1000);
-      let dataBase64 = String(req.body?.dataBase64 ?? '').trim();
 
       if (!appId || !sectionId || !sectionTitle) {
         res.status(400).json({ error: 'App, section, and section title are required.' });
         return;
       }
-      if (!dataBase64) {
-        res.status(400).json({ error: 'Please select a PDF file to upload.' });
+
+      const rawFiles: Array<{ filename: string; dataBase64: string }> = Array.isArray(req.body?.files) && req.body.files.length > 0
+        ? req.body.files.map((f: { filename?: string; dataBase64?: string }) => ({
+            filename: String(f?.filename ?? 'paper-work.pdf'),
+            dataBase64: String(f?.dataBase64 ?? '').trim(),
+          }))
+        : req.body?.dataBase64
+          ? [{ filename: String(req.body?.filename ?? 'paper-work.pdf'), dataBase64: String(req.body.dataBase64).trim() }]
+          : [];
+
+      if (rawFiles.length === 0) {
+        res.status(400).json({ error: 'Please select a PDF or JPG file to upload.' });
         return;
       }
-      if (dataBase64.includes(',')) {
-        dataBase64 = dataBase64.slice(dataBase64.indexOf(',') + 1);
+      if (rawFiles.length > 20) {
+        res.status(400).json({ error: 'Please upload up to 20 files at a time.' });
+        return;
       }
 
-      const buf = Buffer.from(dataBase64, 'base64');
-      if (buf.length === 0) {
-        res.status(400).json({ error: 'Uploaded file appears to be empty.' });
-        return;
+      const decodedFiles: Array<{ filename: string; buffer: Buffer }> = [];
+      let totalInputBytes = 0;
+
+      for (const rf of rawFiles) {
+        let b64 = rf.dataBase64;
+        if (!b64) {
+          res.status(400).json({ error: `Uploaded file "${rf.filename}" appears to be empty.` });
+          return;
+        }
+        if (b64.includes(',')) b64 = b64.slice(b64.indexOf(',') + 1);
+        const buf = Buffer.from(b64, 'base64');
+        if (buf.length === 0) {
+          res.status(400).json({ error: `Uploaded file "${rf.filename}" appears to be empty.` });
+          return;
+        }
+        if (buf.length > MAX_PDF_BYTES) {
+          res.status(400).json({ error: `File "${rf.filename}" must be 10 MB or smaller.` });
+          return;
+        }
+        if (!isPdfBuffer(buf) && !isJpegBuffer(buf)) {
+          res.status(400).json({ error: 'Only valid PDF (.pdf) and JPG (.jpg, .jpeg) files are allowed.' });
+          return;
+        }
+        totalInputBytes += buf.length;
+        if (totalInputBytes > 25 * 1024 * 1024) {
+          res.status(400).json({ error: 'Total upload size must be 25 MB or smaller per batch.' });
+          return;
+        }
+        decodedFiles.push({ filename: rf.filename, buffer: buf });
       }
-      if (buf.length > MAX_PDF_BYTES) {
-        res.status(400).json({ error: 'PDF file must be 10 MB or smaller.' });
+
+      // Immediately convert JPG(s) to 150 DPI greyscale PDF; raw originals are discarded and never stored.
+      let convertedPdf: Buffer;
+      let convertedJpgCount = 0;
+      try {
+        const built = await buildPdfFromUploads(decodedFiles);
+        convertedPdf = built.pdfBuffer;
+        convertedJpgCount = built.convertedCount;
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Could not process uploaded files.' });
         return;
+      } finally {
+        // Explicitly release references to original upload buffers
+        decodedFiles.length = 0;
       }
-      if (buf.length < 5 || buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
-        res.status(400).json({ error: 'Only valid PDF documents (.pdf) are allowed.' });
+
+      const rawFirstName = rawFiles[0].filename.replace(/\.(jpe?g)$/i, '.pdf');
+      const filename = sanitizePdfFilename(rawFirstName);
+      const now = new Date().toISOString();
+
+      // Append onto existing section PDF for this student when one already exists
+      const existing = await db.get<{
+        id: string;
+        original_filename: string;
+        pdf_data: Uint8Array;
+        student_note: string;
+      }>(
+        `SELECT id, original_filename, pdf_data, student_note
+         FROM pdf_submissions
+         WHERE account_number = ? AND app_id = ? AND section_id = ?
+         ORDER BY created_at DESC LIMIT 1`,
+        req.user!.account_number,
+        appId,
+        sectionId
+      );
+
+      if (existing) {
+        let mergedPdf: Buffer;
+        try {
+          mergedPdf = await appendPdfBuffers(Buffer.from(existing.pdf_data), convertedPdf);
+        } catch {
+          res.status(400).json({ error: 'Could not append to the existing PDF in this section.' });
+          return;
+        }
+        const mergedNote = studentNote
+          ? existing.student_note
+            ? `${existing.student_note}\n${studentNote}`.slice(0, 1000)
+            : studentNote
+          : existing.student_note;
+
+        await db.run(
+          `UPDATE pdf_submissions
+           SET pdf_data = ?, size_bytes = ?, student_note = ?, created_at = ?
+           WHERE id = ?`,
+          new Uint8Array(mergedPdf),
+          mergedPdf.length,
+          mergedNote,
+          now,
+          existing.id
+        );
+
+        res.status(200).json({
+          appended: true,
+          convertedJpgCount,
+          submission: await formatSubmissionRow({
+            id: existing.id,
+            account_number: req.user!.account_number,
+            app_id: appId,
+            section_id: sectionId,
+            section_title: sectionTitle,
+            original_filename: existing.original_filename,
+            size_bytes: mergedPdf.length,
+            student_note: mergedNote,
+            created_at: now,
+          }),
+        });
         return;
       }
 
       const id = `pdf-${crypto.randomBytes(6).toString('hex')}`;
-      const now = new Date().toISOString();
       await db.run(
         `INSERT INTO pdf_submissions (id, account_number, app_id, section_id, section_title, original_filename, size_bytes, pdf_data, student_note, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1794,13 +1985,15 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         sectionId,
         sectionTitle,
         filename,
-        buf.length,
-        new Uint8Array(buf),
+        convertedPdf.length,
+        new Uint8Array(convertedPdf),
         studentNote,
         now
       );
 
       res.status(201).json({
+        appended: false,
+        convertedJpgCount,
         submission: await formatSubmissionRow({
           id,
           account_number: req.user!.account_number,
@@ -1808,7 +2001,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
           section_id: sectionId,
           section_title: sectionTitle,
           original_filename: filename,
-          size_bytes: buf.length,
+          size_bytes: convertedPdf.length,
           student_note: studentNote,
           created_at: now,
         }),
@@ -2031,6 +2224,213 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
       },
     });
   });
+
+  app.delete('/api/submissions/class/:classId', requireAuth, requireRole('admin'), async (req: AuthedRequest, res) => {
+    const classId = String(req.params.classId);
+    const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', classId);
+    if (!cls) {
+      res.status(404).json({ error: 'Class not found.' });
+      return;
+    }
+    const del = await db.run(
+      `DELETE FROM pdf_submissions
+       WHERE account_number IN (SELECT account_number FROM users WHERE class_id = ?)`,
+      classId
+    );
+    res.json({ ok: true, classId, deletedCount: del.changes });
+  });
+
+  // Bulk PDF Export: Entire class notes for one chapter/mod section
+  app.get(
+    '/api/submissions/export/class/:classId/section/:sectionId.pdf',
+    requireAuth,
+    requireRole('teacher', 'admin'),
+    async (req: AuthedRequest, res) => {
+      await purgeExpiredClassNotes(db);
+      const classId = String(req.params.classId);
+      const sectionId = String(req.params.sectionId);
+      const appId = req.query.appId ? String(req.query.appId) : null;
+
+      const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', classId);
+      if (!cls) {
+        res.status(404).json({ error: 'Class not found.' });
+        return;
+      }
+      if (!canManageClass(req.user!, cls)) {
+        res.status(403).json({ error: 'You do not manage this class.' });
+        return;
+      }
+
+      let sql = `
+        SELECT p.account_number, p.section_title, p.original_filename, p.created_at, p.pdf_data
+        FROM pdf_submissions p
+        INNER JOIN users u ON u.account_number = p.account_number
+        WHERE u.class_id = ? AND p.section_id = ?
+      `;
+      const params: string[] = [classId, sectionId];
+      if (appId) {
+        sql += ' AND p.app_id = ?';
+        params.push(appId);
+      }
+      sql += ' ORDER BY u.account_number ASC, p.created_at ASC';
+
+      const rows = await db.all<{
+        account_number: string;
+        section_title: string;
+        original_filename: string;
+        created_at: string;
+        pdf_data: Uint8Array;
+      }>(sql, ...params);
+
+      if (rows.length === 0) {
+        res.status(404).json({ error: 'No notes uploaded for this section yet.' });
+        return;
+      }
+
+      const merged = await mergeSubmissionsToPdf(
+        rows.map((r) => ({
+          accountNumber: r.account_number,
+          sectionTitle: r.section_title,
+          originalFilename: r.original_filename,
+          createdAt: r.created_at,
+          pdfData: Buffer.from(r.pdf_data),
+        })),
+        `${cls.name} — ${rows[0].section_title}`
+      );
+      const fname = sanitizePdfFilename(`class-${cls.id}-section-${sectionId}-notes.pdf`);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+      res.send(merged);
+    }
+  );
+
+  // Bulk PDF Export: All chapters/mods uploaded by one student
+  app.get(
+    '/api/submissions/export/student/:accountNumber.pdf',
+    requireAuth,
+    requireRole('teacher', 'admin'),
+    async (req: AuthedRequest, res) => {
+      await purgeExpiredClassNotes(db);
+      const accountNumber = String(req.params.accountNumber).trim();
+      const appId = req.query.appId ? String(req.query.appId) : null;
+
+      const student = await db.get<UserRow>('SELECT * FROM users WHERE account_number = ?', accountNumber);
+      if (!student) {
+        res.status(404).json({ error: 'Student account not found.' });
+        return;
+      }
+      if (!(await canAccessSubmission(req.user!, student.account_number))) {
+        res.status(403).json({ error: 'You do not have access to this student’s notes.' });
+        return;
+      }
+
+      let sql = `
+        SELECT account_number, section_title, original_filename, created_at, pdf_data
+        FROM pdf_submissions
+        WHERE account_number = ?
+      `;
+      const params: string[] = [accountNumber];
+      if (appId) {
+        sql += ' AND app_id = ?';
+        params.push(appId);
+      }
+      sql += ' ORDER BY app_id ASC, section_id ASC, created_at ASC';
+
+      const rows = await db.all<{
+        account_number: string;
+        section_title: string;
+        original_filename: string;
+        created_at: string;
+        pdf_data: Uint8Array;
+      }>(sql, ...params);
+
+      if (rows.length === 0) {
+        res.status(404).json({ error: 'This student has not uploaded any notes yet.' });
+        return;
+      }
+
+      const merged = await mergeSubmissionsToPdf(
+        rows.map((r) => ({
+          accountNumber: r.account_number,
+          sectionTitle: r.section_title,
+          originalFilename: r.original_filename,
+          createdAt: r.created_at,
+          pdfData: Buffer.from(r.pdf_data),
+        })),
+        `Student #${accountNumber} — Complete Notes`
+      );
+      const fname = sanitizePdfFilename(`student-${accountNumber}-all-notes.pdf`);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+      res.send(merged);
+    }
+  );
+
+  // Bulk PDF Export: Entire class comprehensive notes sequentially by student & section
+  app.get(
+    '/api/submissions/export/class/:classId/all.pdf',
+    requireAuth,
+    requireRole('teacher', 'admin'),
+    async (req: AuthedRequest, res) => {
+      await purgeExpiredClassNotes(db);
+      const classId = String(req.params.classId);
+      const appId = req.query.appId ? String(req.query.appId) : null;
+
+      const cls = await db.get<ClassRow>('SELECT * FROM classes WHERE id = ?', classId);
+      if (!cls) {
+        res.status(404).json({ error: 'Class not found.' });
+        return;
+      }
+      if (!canManageClass(req.user!, cls)) {
+        res.status(403).json({ error: 'You do not manage this class.' });
+        return;
+      }
+
+      let sql = `
+        SELECT p.account_number, p.section_title, p.original_filename, p.created_at, p.pdf_data
+        FROM pdf_submissions p
+        INNER JOIN users u ON u.account_number = p.account_number
+        WHERE u.class_id = ?
+      `;
+      const params: string[] = [classId];
+      if (appId) {
+        sql += ' AND p.app_id = ?';
+        params.push(appId);
+      }
+      sql += ' ORDER BY u.account_number ASC, p.app_id ASC, p.section_id ASC, p.created_at ASC';
+
+      const rows = await db.all<{
+        account_number: string;
+        section_title: string;
+        original_filename: string;
+        created_at: string;
+        pdf_data: Uint8Array;
+      }>(sql, ...params);
+
+      if (rows.length === 0) {
+        res.status(404).json({ error: 'No notes uploaded for this class yet.' });
+        return;
+      }
+
+      const merged = await mergeSubmissionsToPdf(
+        rows.map((r) => ({
+          accountNumber: r.account_number,
+          sectionTitle: r.section_title,
+          originalFilename: r.original_filename,
+          createdAt: r.created_at,
+          pdfData: Buffer.from(r.pdf_data),
+        })),
+        `${cls.name} — Complete Class Notes`
+      );
+      const fname = sanitizePdfFilename(`class-${cls.id}-all-notes.pdf`);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+      res.send(merged);
+    }
+  );
 
   app.delete('/api/submissions/:submissionId', requireAuth, async (req: AuthedRequest, res) => {
     const sub = await db.get<{ id: string; account_number: string }>(

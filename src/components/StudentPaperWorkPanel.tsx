@@ -51,7 +51,7 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
 }) => {
   const [submissions, setSubmissions] = useState<PdfSubmissionSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [note, setNote] = useState('');
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,38 +91,73 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
     };
   }, [blobUrl]);
 
+  const isAllowedUpload = (file: File): boolean => {
+    const name = file.name.toLowerCase();
+    return (
+      name.endsWith('.pdf') ||
+      name.endsWith('.jpg') ||
+      name.endsWith('.jpeg') ||
+      file.type === 'application/pdf' ||
+      file.type === 'image/jpeg'
+    );
+  };
+
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSuccessMsg(null);
-    if (!selectedFile) {
-      setError('Please choose a PDF file first.');
+    if (selectedFiles.length === 0) {
+      setError('Please choose one or more PDF or JPG files first.');
       return;
     }
-    if (!selectedFile.name.toLowerCase().endsWith('.pdf') && selectedFile.type !== 'application/pdf') {
-      setError('Only PDF documents (.pdf) can be uploaded.');
+    if (selectedFiles.length > 20) {
+      setError('Please upload up to 20 files at a time.');
       return;
     }
-    if (selectedFile.size > 10 * 1024 * 1024) {
-      setError('Please keep PDF uploads at 10 MB or smaller.');
+    let totalBytes = 0;
+    for (const f of selectedFiles) {
+      if (!isAllowedUpload(f)) {
+        setError(`"${f.name}" is not supported. Upload PDF (.pdf) or JPG (.jpg, .jpeg) files only.`);
+        return;
+      }
+      if (f.size > 10 * 1024 * 1024) {
+        setError(`"${f.name}" is larger than 10 MB.`);
+        return;
+      }
+      totalBytes += f.size;
+    }
+    if (totalBytes > 25 * 1024 * 1024) {
+      setError('Total upload size must be 25 MB or smaller.');
       return;
     }
     setUploading(true);
     try {
-      const dataBase64 = await fileToBase64(selectedFile);
-      await apiUploadPdfSubmission({
+      const filesPayload = await Promise.all(
+        selectedFiles.map(async (f) => ({
+          filename: f.name,
+          dataBase64: await fileToBase64(f),
+        }))
+      );
+      const res = await apiUploadPdfSubmission({
         appId,
         sectionId,
         sectionTitle,
-        filename: selectedFile.name,
-        dataBase64,
+        files: filesPayload,
         studentNote: note.trim(),
       });
-      setSelectedFile(null);
+      setSelectedFiles([]);
       setNote('');
       const inputEl = document.getElementById('student-pdf-input') as HTMLInputElement | null;
       if (inputEl) inputEl.value = '';
-      setSuccessMsg('Your paper work PDF has been turned in!');
+
+      const parts: string[] = [];
+      if ((res.convertedJpgCount ?? 0) > 0) {
+        parts.push(`Converted ${res.convertedJpgCount} JPG photo(s) to 150 DPI greyscale PDF`);
+      } else {
+        parts.push('Uploaded PDF');
+      }
+      parts.push(res.appended ? 'and appended to your work for this section!' : 'and turned it in!');
+      setSuccessMsg(parts.join(' '));
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed.');
@@ -215,23 +250,26 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
       <form onSubmit={handleUpload} className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
         <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
           <FileUp className="w-4 h-4 text-blue-600" />
-          Turn In Paper Work PDF — {sectionTitle}
+          Upload Work (PDF or JPG) — {sectionTitle}
         </div>
         <p className="text-[11px] text-slate-600">
-          Upload a PDF scan or photo export of your handwritten work (up to 10 MB). Your teacher can read it and message feedback right here.
+          Upload a PDF or one or more JPG photos of your handwritten work (up to 10 MB each). JPG photos are automatically converted to a compressed 150 DPI greyscale PDF, the originals are removed right away, and new pages are appended to this section&apos;s notes.
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
           <input
             id="student-pdf-input"
             type="file"
-            accept="application/pdf,.pdf"
-            onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+            multiple
+            accept="application/pdf,.pdf,image/jpeg,.jpg,.jpeg"
+            onChange={(e) => setSelectedFiles(Array.from(e.target.files ?? []))}
             className="text-xs file:mr-2 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:text-xs file:font-bold hover:file:bg-slate-700 cursor-pointer max-w-full"
           />
-          {selectedFile && (
+          {selectedFiles.length > 0 && (
             <span className="text-[11px] font-mono text-slate-600">
-              {selectedFile.name} ({formatBytes(selectedFile.size)})
+              {selectedFiles.length === 1
+                ? `${selectedFiles[0].name} (${formatBytes(selectedFiles[0].size)})`
+                : `${selectedFiles.length} files (${formatBytes(selectedFiles.reduce((s, f) => s + f.size, 0))} total)`}
             </span>
           )}
         </div>
@@ -246,11 +284,11 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
           />
           <button
             type="submit"
-            disabled={uploading || !selectedFile}
+            disabled={uploading || selectedFiles.length === 0}
             className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-45 text-white text-xs font-bold cursor-pointer shrink-0"
           >
             <FileUp className="w-3.5 h-3.5" />
-            {uploading ? 'Uploading...' : 'Turn In PDF'}
+            {uploading ? 'Converting & Saving...' : 'Upload Work'}
           </button>
         </div>
 

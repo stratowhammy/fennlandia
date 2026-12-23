@@ -561,7 +561,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   >
                     {classes.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} ({c.studentCount} students)
+                        {c.name} ({c.studentCount} students){c.archived ? ' [Archived]' : ''}
                       </option>
                     ))}
                   </select>
@@ -1167,7 +1167,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           <TeacherPaperWorkPanel
             classes={classes}
             selectedClassId={selectedClassId}
+            isAdmin={isAdmin}
             onSelectClass={setSelectedClassId}
+            onClassUpdated={() => loadClasses(selectedClassId)}
             onNotify={flash}
           />
         )}

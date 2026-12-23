@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { createPostgresClient, wrapSqliteDb, type DbClient } from './dbAdapter';
+import { asDbClient, createPostgresClient, wrapSqliteDb, type DbClient } from './dbAdapter';
 
 const requireNode = createRequire(import.meta.url);
 const { DatabaseSync: DatabaseSyncCtor } = requireNode('node:sqlite') as typeof import('node:sqlite');
@@ -252,6 +252,57 @@ export function closeDatabase(db: DatabaseSync): void {
   db.close();
 }
 
+export function addMonthsIso(isoString: string, months: number): string {
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) {
+    const fallback = new Date();
+    fallback.setUTCMonth(fallback.getUTCMonth() + months);
+    return fallback.toISOString();
+  }
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString();
+}
+
+/**
+ * Purges all uploaded paper work notes for classes whose expiration date has passed
+ * (with expiration enabled) and marks those classes as archived.
+ */
+export async function purgeExpiredClassNotes(
+  dbOrClient: DbClient | DatabaseSync,
+  nowMs = Date.now()
+): Promise<{ archivedClassIds: string[]; deletedSubmissions: number }> {
+  const db = asDbClient(dbOrClient);
+  const nowIso = new Date(nowMs).toISOString();
+  const expired = await db.all<{ id: string }>(
+    `SELECT id FROM classes
+     WHERE notes_expiration_enabled = 1
+       AND archived = 0
+       AND notes_expires_at IS NOT NULL
+       AND notes_expires_at <= ?`,
+    nowIso
+  );
+
+  const archivedClassIds: string[] = [];
+  let deletedSubmissions = 0;
+
+  for (const cls of expired) {
+    const del = await db.run(
+      `DELETE FROM pdf_submissions
+       WHERE account_number IN (SELECT account_number FROM users WHERE class_id = ?)`,
+      cls.id
+    );
+    deletedSubmissions += del.changes;
+    await db.run(
+      'UPDATE classes SET archived = 1, archived_at = ? WHERE id = ?',
+      nowIso,
+      cls.id
+    );
+    archivedClassIds.push(cls.id);
+  }
+
+  return { archivedClassIds, deletedSubmissions };
+}
+
 export function resolveDatabasePath(dbPath?: string): string {
   return dbPath ?? process.env.DB_PATH ?? path.join(process.cwd(), 'data', 'platform.sqlite');
 }
@@ -342,7 +393,11 @@ function initSchema(db: DatabaseSync) {
       name TEXT NOT NULL,
       teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
       enabled_apps_json TEXT NOT NULL,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      notes_expires_at TEXT,
+      notes_expiration_enabled INTEGER NOT NULL DEFAULT 1,
+      archived INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS user_app_overrides (
@@ -556,6 +611,10 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
     { table: 'ec_auctions', column: 'auction_currency', sql: 'ALTER TABLE ec_auctions ADD COLUMN auction_currency TEXT;' },
     { table: 'ec_auctions', column: 'starting_price', sql: 'ALTER TABLE ec_auctions ADD COLUMN starting_price REAL;' },
     { table: 'ec_bids', column: 'is_automated', sql: 'ALTER TABLE ec_bids ADD COLUMN is_automated INTEGER NOT NULL DEFAULT 0;' },
+    { table: 'classes', column: 'notes_expires_at', sql: 'ALTER TABLE classes ADD COLUMN notes_expires_at TEXT;' },
+    { table: 'classes', column: 'notes_expiration_enabled', sql: 'ALTER TABLE classes ADD COLUMN notes_expiration_enabled INTEGER NOT NULL DEFAULT 1;' },
+    { table: 'classes', column: 'archived', sql: 'ALTER TABLE classes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;' },
+    { table: 'classes', column: 'archived_at', sql: 'ALTER TABLE classes ADD COLUMN archived_at TEXT;' },
   ].filter((m) => !hasColumn(db, m.table, m.column));
 
   const needsWalletRebuild = !getTableSql('user_wallets').includes("'sigma'");
@@ -692,6 +751,15 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
       ALTER TABLE ec_price_history_new RENAME TO ec_price_history;
     `);
   }
+
+  // Backfill 6-month default expiration date for any existing classes missing one
+  const unscheduled = db
+    .prepare('SELECT id, created_at FROM classes WHERE notes_expires_at IS NULL AND notes_expiration_enabled = 1')
+    .all() as Array<{ id: string; created_at: string }>;
+  const setExp = db.prepare('UPDATE classes SET notes_expires_at = ? WHERE id = ?');
+  for (const row of unscheduled) {
+    setExp.run(addMonthsIso(row.created_at, 6), row.id);
+  }
 }
 
 function seedDefaults(db: DatabaseSync) {
@@ -759,14 +827,15 @@ function seedDefaults(db: DatabaseSync) {
     insertUser.run('800001', 'teacher', hashPassword('Teach2026'), 'Teach2026', null, '900001', now);
 
     db.prepare(`
-      INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0)
     `).run(
       'cls-starter-1',
       'Period 1 — Financial Algebra',
       '800001',
       JSON.stringify(ALL_APP_IDS),
-      now
+      now,
+      addMonthsIso(now, 6)
     );
 
     const insertItem = db.prepare(`
@@ -814,7 +883,11 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
       name TEXT NOT NULL,
       teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
       enabled_apps_json TEXT NOT NULL,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      notes_expires_at TEXT,
+      notes_expiration_enabled INTEGER NOT NULL DEFAULT 1,
+      archived INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS user_app_overrides (
@@ -1006,7 +1079,18 @@ async function migratePostgresSchema(db: DbClient): Promise<void> {
     ALTER TABLE ec_auctions ADD CONSTRAINT ec_auctions_ec_type_check CHECK (ec_type IN ('formative', 'summative', 'brown_pound'));
     ALTER TABLE ec_price_history DROP CONSTRAINT IF EXISTS ec_price_history_ec_type_check;
     ALTER TABLE ec_price_history ADD CONSTRAINT ec_price_history_ec_type_check CHECK (ec_type IN ('formative', 'summative', 'brown_pound'));
+    ALTER TABLE classes ADD COLUMN IF NOT EXISTS notes_expires_at TEXT;
+    ALTER TABLE classes ADD COLUMN IF NOT EXISTS notes_expiration_enabled INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE classes ADD COLUMN IF NOT EXISTS archived INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE classes ADD COLUMN IF NOT EXISTS archived_at TEXT;
   `);
+
+  const unscheduled = await db.all<{ id: string; created_at: string }>(
+    'SELECT id, created_at FROM classes WHERE notes_expires_at IS NULL AND notes_expiration_enabled = 1'
+  );
+  for (const row of unscheduled) {
+    await db.run('UPDATE classes SET notes_expires_at = ? WHERE id = ?', addMonthsIso(row.created_at, 6), row.id);
+  }
 }
 
 async function seedDefaultsAsync(db: DbClient): Promise<void> {
@@ -1115,13 +1199,14 @@ async function seedDefaultsAsync(db: DbClient): Promise<void> {
     );
 
     await db.run(
-      `INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 0)`,
       'cls-starter-1',
       'Period 1 — Financial Algebra',
       '800001',
       JSON.stringify(ALL_APP_IDS),
-      now
+      now,
+      addMonthsIso(now, 6)
     );
 
     await db.run(

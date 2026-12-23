@@ -73,6 +73,10 @@ export interface ClassroomSummary {
   enabledApps: AppId[];
   studentCount: number;
   createdAt: string;
+  notesExpiresAt?: string | null;
+  notesExpirationEnabled?: boolean;
+  archived?: boolean;
+  archivedAt?: string | null;
 }
 
 export interface ManagedStudentRow extends PlatformUser {
@@ -674,14 +678,86 @@ export const apiUploadPdfSubmission = (payload: {
   appId: AppId;
   sectionId: string;
   sectionTitle: string;
-  filename: string;
-  dataBase64: string;
+  filename?: string;
+  dataBase64?: string;
+  files?: Array<{ filename: string; dataBase64: string }>;
   studentNote?: string;
 }) =>
-  apiFetch<{ submission: PdfSubmissionSummary }>('/api/submissions/pdf', {
+  apiFetch<{ submission: PdfSubmissionSummary; appended?: boolean; convertedJpgCount?: number }>('/api/submissions/pdf', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+
+export const apiUpdateClassExpiration = (
+  classId: string,
+  payload: { enabled: boolean; expiresAt?: string | null; archived?: boolean }
+) =>
+  apiFetch<{
+    class: {
+      id: string;
+      name: string;
+      notesExpiresAt: string | null;
+      notesExpirationEnabled: boolean;
+      archived: boolean;
+      archivedAt: string | null;
+    };
+  }>(`/api/classes/${encodeURIComponent(classId)}/expiration`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+
+export const apiDeleteClassSubmissions = (classId: string) =>
+  apiFetch<{ ok: boolean; classId: string; deletedCount: number }>(
+    `/api/submissions/class/${encodeURIComponent(classId)}`,
+    { method: 'DELETE' }
+  );
+
+export async function downloadAuthenticatedPdf(url: string, fallbackFilename: string): Promise<void> {
+  const token = getAuthToken();
+  const res = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error((errBody as { error?: string }).error ?? `Could not download PDF (${res.status})`);
+  }
+  const disposition = res.headers.get('Content-Disposition') ?? '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] ?? fallbackFilename;
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+}
+
+export const downloadSectionNotesPdf = (classId: string, sectionId: string, appId?: string) => {
+  const qs = appId ? `?appId=${encodeURIComponent(appId)}` : '';
+  return downloadAuthenticatedPdf(
+    `/api/submissions/export/class/${encodeURIComponent(classId)}/section/${encodeURIComponent(sectionId)}.pdf${qs}`,
+    `class-${classId}-${sectionId}-notes.pdf`
+  );
+};
+
+export const downloadStudentAllNotesPdf = (accountNumber: string, appId?: string) => {
+  const qs = appId ? `?appId=${encodeURIComponent(appId)}` : '';
+  return downloadAuthenticatedPdf(
+    `/api/submissions/export/student/${encodeURIComponent(accountNumber)}.pdf${qs}`,
+    `student-${accountNumber}-all-notes.pdf`
+  );
+};
+
+export const downloadClassAllNotesPdf = (classId: string, appId?: string) => {
+  const qs = appId ? `?appId=${encodeURIComponent(appId)}` : '';
+  return downloadAuthenticatedPdf(
+    `/api/submissions/export/class/${encodeURIComponent(classId)}/all.pdf${qs}`,
+    `class-${classId}-all-notes.pdf`
+  );
+};
 
 export const apiGetMySubmissions = (params: { appId?: AppId; sectionId?: string } = {}) => {
   const qs = new URLSearchParams();

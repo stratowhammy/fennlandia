@@ -5,6 +5,7 @@ import { createApp } from './app';
 import {
   closeDatabase,
   createDatabaseClient,
+  purgeExpiredClassNotes,
   resolveDatabasePath,
 } from './db';
 import { tickAuctions } from './market';
@@ -15,6 +16,18 @@ const HOST = process.env.HOST ?? '0.0.0.0';
 async function main() {
   const db = await createDatabaseClient();
   const app = createApp(db);
+
+  // Purge any classes whose notes expiration date has already passed
+  try {
+    const initialPurge = await purgeExpiredClassNotes(db);
+    if (initialPurge.archivedClassIds.length > 0) {
+      console.log(
+        `Archived ${initialPurge.archivedClassIds.length} expired class(es) and purged ${initialPurge.deletedSubmissions} note submission(s).`
+      );
+    }
+  } catch (err) {
+    console.error('Initial notes expiration sweep error:', err);
+  }
 
   // Run 1-second auction ticker for 30s +5% auto-bids and 10m auto-close
   let ticking = false;
@@ -27,6 +40,25 @@ async function main() {
         ticking = false;
       });
   }, 1000);
+
+  // Run 60-second class notes expiration & auto-archive sweep
+  let purging = false;
+  const expirationTimer = setInterval(() => {
+    if (purging) return;
+    purging = true;
+    purgeExpiredClassNotes(db)
+      .then((res) => {
+        if (res.archivedClassIds.length > 0) {
+          console.log(
+            `Auto-archived ${res.archivedClassIds.length} class(es) and purged ${res.deletedSubmissions} expired note submission(s).`
+          );
+        }
+      })
+      .catch((err) => console.error('Notes expiration sweep error:', err))
+      .finally(() => {
+        purging = false;
+      });
+  }, 60_000);
 
   // Serve built frontend in production when dist/ exists
   const distDir = path.join(process.cwd(), 'dist');
@@ -65,6 +97,7 @@ async function main() {
     shuttingDown = true;
     console.log(`Received ${signal}; closing database and shutting down...`);
     clearInterval(auctionTimer);
+    clearInterval(expirationTimer);
     server.close(() => {
       db.close().finally(() => process.exit(0));
     });
