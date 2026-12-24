@@ -4,30 +4,24 @@ import {
   PDFArray,
   PDFDict,
   PDFDocument,
-  PDFFont,
   PDFName,
   PDFNumber,
   PDFPage,
   PDFRawStream,
   StandardFonts,
-  TextRenderingMode,
   degrees,
-  popGraphicsState,
-  pushGraphicsState,
   rgb,
-  setTextRenderingMode,
 } from 'pdf-lib';
 import {
-  ocrAndAutoOrientRgba,
+  detectUprightRotationDeg,
   rotateRgbaClockwise,
-  type OcrWordBox,
   type RotationDegrees,
 } from './ocrTools';
 
-export const TARGET_DPI = 150;
-// US Letter at 150 DPI: 8.5in x 150 = 1275px, 11in x 150 = 1650px
-export const MAX_PAGE_PX_WIDTH = 1275;
-export const MAX_PAGE_PX_HEIGHT = 1650;
+export const TARGET_DPI = 100;
+// US Letter at 100 DPI: 8.5in x 100 = 850px, 11in x 100 = 1100px
+export const MAX_PAGE_PX_WIDTH = 850;
+export const MAX_PAGE_PX_HEIGHT = 1100;
 export const GRAYSCALE_JPEG_QUALITY = 72;
 
 export function isJpegBuffer(buf: Buffer): boolean {
@@ -166,7 +160,7 @@ export function applyExifOrientationToRgba(
 }
 
 /**
- * Downscales an RGBA buffer to fit within a 150 DPI US Letter bounding box
+ * Downscales an RGBA buffer to fit within a 100 DPI US Letter bounding box
  * (never upscaling small images), converts to greyscale luminance, and encodes
  * as a compressed JPEG.
  */
@@ -232,7 +226,7 @@ function downscaleGreyscaleAndEncodeRgba(
 
 /**
  * Decodes a JPEG, applies EXIF orientation tags (1..8), downscales to fit within
- * a 150 DPI US Letter bounding box (never upscaling small images), converts every
+ * a 100 DPI US Letter bounding box (never upscaling small images), converts every
  * pixel to greyscale luminance, and re-encodes as a compressed JPEG.
  */
 export function compressJpgToGreyscale150Dpi(
@@ -258,52 +252,6 @@ export function compressJpgToGreyscale150Dpi(
     ...compressed,
     exifRotated: img.rotated,
   };
-}
-
-function sanitizeWinAnsi(text: string): string {
-  return text
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2013\u2014]/g, '-')
-    .replace(/\u2026/g, '...')
-    .replace(/\u2212/g, '-')
-    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '')
-    .trim();
-}
-
-/**
- * Draws an invisible, searchable/selectable OCR text layer (PDF text rendering
- * mode 3 = invisible) aligned to each recognized word's bounding box.
- */
-function drawInvisibleOcrLayer(
-  page: PDFPage,
-  font: PDFFont,
-  pageWidthPt: number,
-  pageHeightPt: number,
-  imgWidthPx: number,
-  imgHeightPx: number,
-  words: OcrWordBox[]
-): void {
-  if (words.length === 0 || imgWidthPx <= 0 || imgHeightPx <= 0) return;
-  const scaleX = pageWidthPt / imgWidthPx;
-  const scaleY = pageHeightPt / imgHeightPx;
-
-  page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.Invisible));
-  for (const w of words) {
-    if (w.confidence < 25) continue;
-    const clean = sanitizeWinAnsi(w.text);
-    if (!clean) continue;
-    const boxHeightPt = Math.max(1, (w.y1 - w.y0) * scaleY);
-    const fontSize = Math.max(4, Math.min(72, boxHeightPt * 0.85));
-    const x = Math.max(0, Math.min(pageWidthPt - 1, w.x0 * scaleX));
-    const y = Math.max(0, Math.min(pageHeightPt - 1, pageHeightPt - w.y1 * scaleY));
-    try {
-      page.drawText(clean, { x, y, size: fontSize, font });
-    } catch {
-      // Skip any character not encodable in WinAnsi without aborting the page
-    }
-  }
-  page.pushOperators(popGraphicsState());
 }
 
 function getStreamText(stream: PDFRawStream): string {
@@ -686,8 +634,9 @@ export async function rotatePdfPagesClockwise(
 /**
  * Inspects an uploaded PDF for scanned pages (JPEG, FlateDecode, or nested Form
  * XObjects), auto-orients them upright (respecting page /Rotate + cm matrix +
- * EXIF + OCR detection + line-axis fallback), and embeds an invisible searchable
- * OCR text layer. Digital/0-page PDFs without a full-page scan are returned untouched.
+ * EXIF + orientation-only OCR + line-axis fallback), and compresses them to
+ * 100 DPI greyscale with NO stored OCR text layer. Digital/0-page PDFs without
+ * a full-page scan are returned untouched.
  */
 async function processUploadedPdfBuffer(
   pdfBuf: Buffer,
@@ -696,19 +645,18 @@ async function processUploadedPdfBuffer(
   pdfBuffer: Buffer;
   pageCount: number;
   rotatedCount: number;
-  ocrText: string;
   modified: boolean;
 }> {
   let srcDoc: PDFDocument;
   try {
     srcDoc = await PDFDocument.load(pdfBuf, { ignoreEncryption: true });
   } catch {
-    return { pdfBuffer: pdfBuf, pageCount: 1, rotatedCount: 0, ocrText: '', modified: false };
+    return { pdfBuffer: pdfBuf, pageCount: 1, rotatedCount: 0, modified: false };
   }
 
   const pageCount = srcDoc.getPageCount();
-  if (pageCount === 0 || !enableOcr) {
-    return { pdfBuffer: pdfBuf, pageCount, rotatedCount: 0, ocrText: '', modified: false };
+  if (pageCount === 0) {
+    return { pdfBuffer: pdfBuf, pageCount, rotatedCount: 0, modified: false };
   }
 
   type ProcessedPage =
@@ -718,18 +666,16 @@ async function processUploadedPdfBuffer(
         jpegBuffer: Buffer;
         widthPx: number;
         heightPx: number;
-        words: OcrWordBox[];
       };
 
   const plan: ProcessedPage[] = [];
-  const textParts: string[] = [];
   let modified = false;
   let rotatedCount = 0;
 
   const pages = srcDoc.getPages();
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i];
-    const { charCount, hasInvisibleOcr } = countDigitalTextChars(page);
+    const { charCount } = countDigitalTextChars(page);
     const extracted = extractPrimaryPageImage(page);
 
     if (!extracted) {
@@ -737,17 +683,7 @@ async function processUploadedPdfBuffer(
       continue;
     }
 
-    // Skip OCR only if this page already has substantial real digital text (not a tiny scanner stamp)
-    // and isn't already a previously OCR'd scan we want to leave untouched.
-    if (charCount >= 40 && !hasInvisibleOcr && extracted.width * extracted.height < 400 * 400) {
-      plan.push({ kind: 'copy', index: i });
-      continue;
-    }
-    if (hasInvisibleOcr) {
-      plan.push({ kind: 'copy', index: i });
-      continue;
-    }
-    // Real digital PDF with a real text layer (>= 40 chars) AND no cm rotation: leave untouched
+    // Real digital PDF with a real text layer (>= 40 chars) and no rotation: leave untouched
     if (charCount >= 40 && extracted.cmRotationDeg === 0 && page.getRotation().angle === 0) {
       plan.push({ kind: 'copy', index: i });
       continue;
@@ -756,6 +692,9 @@ async function processUploadedPdfBuffer(
     try {
       const existingPageRot = normalizeRotateDeg(page.getRotation().angle);
       const visualRot = normalizeRotateDeg(existingPageRot + extracted.cmRotationDeg);
+      const maxDim = Math.max(extracted.width, extracted.height);
+      const minDim = Math.min(extracted.width, extracted.height);
+      const exceeds100Dpi = maxDim > MAX_PAGE_PX_HEIGHT || minDim > MAX_PAGE_PX_WIDTH;
 
       let compressed: {
         jpegBuffer: Buffer;
@@ -786,36 +725,40 @@ async function processUploadedPdfBuffer(
         continue;
       }
 
-      const ocr = await ocrAndAutoOrientRgba(
-        compressed.rgbaData,
-        compressed.widthPx,
-        compressed.heightPx
-      );
+      const ocrRotateDeg: RotationDegrees = enableOcr
+        ? await detectUprightRotationDeg(compressed.rgbaData, compressed.widthPx, compressed.heightPx)
+        : 0;
 
-      const pageWasRotated = compressed.exifRotated || ocr.appliedRotationDeg !== 0;
-      const hasOcrText = ocr.text.length > 0;
-      if (!pageWasRotated && !hasOcrText) {
+      const pageWasRotated = compressed.exifRotated || ocrRotateDeg !== 0;
+      if (!pageWasRotated && !exceeds100Dpi) {
         plan.push({ kind: 'copy', index: i });
         continue;
       }
 
-      const finalJpg =
-        ocr.appliedRotationDeg !== 0
-          ? Buffer.from(
-              jpeg.encode({ data: ocr.data, width: ocr.width, height: ocr.height }, GRAYSCALE_JPEG_QUALITY).data
-            )
-          : compressed.jpegBuffer;
+      let finalW = compressed.widthPx;
+      let finalH = compressed.heightPx;
+      let finalJpg = compressed.jpegBuffer;
+
+      if (ocrRotateDeg !== 0) {
+        const upright = rotateRgbaClockwise(
+          { data: compressed.rgbaData, width: compressed.widthPx, height: compressed.heightPx },
+          ocrRotateDeg
+        );
+        finalW = upright.width;
+        finalH = upright.height;
+        finalJpg = Buffer.from(
+          jpeg.encode({ data: upright.data, width: finalW, height: finalH }, GRAYSCALE_JPEG_QUALITY).data
+        );
+      }
 
       if (pageWasRotated) rotatedCount++;
-      if (hasOcrText) textParts.push(ocr.text);
       modified = true;
 
       plan.push({
         kind: 'replaced',
         jpegBuffer: finalJpg,
-        widthPx: ocr.width,
-        heightPx: ocr.height,
-        words: ocr.words,
+        widthPx: finalW,
+        heightPx: finalH,
       });
     } catch {
       plan.push({ kind: 'copy', index: i });
@@ -823,11 +766,10 @@ async function processUploadedPdfBuffer(
   }
 
   if (!modified) {
-    return { pdfBuffer: pdfBuf, pageCount, rotatedCount: 0, ocrText: '', modified: false };
+    return { pdfBuffer: pdfBuf, pageCount, rotatedCount: 0, modified: false };
   }
 
   const outPdf = await PDFDocument.create();
-  const helvetica = await outPdf.embedFont(StandardFonts.Helvetica);
 
   for (const item of plan) {
     if (item.kind === 'copy') {
@@ -844,7 +786,6 @@ async function processUploadedPdfBuffer(
         width: pageWidthPt,
         height: pageHeightPt,
       });
-      drawInvisibleOcrLayer(newPage, helvetica, pageWidthPt, pageHeightPt, item.widthPx, item.heightPx, item.words);
     }
   }
 
@@ -853,15 +794,14 @@ async function processUploadedPdfBuffer(
     pdfBuffer: Buffer.from(bytes),
     pageCount: outPdf.getPageCount(),
     rotatedCount,
-    ocrText: textParts.join('\n\n').trim(),
     modified: true,
   };
 }
 
 /**
  * Converts one or more uploaded PDF/JPEG buffers into a single upright,
- * greyscale 150 DPI PDF with an invisible searchable OCR text layer.
- * Digital / 0-page single PDF uploads are returned as-is to preserve exact bytes.
+ * greyscale 100 DPI PDF. OCR is used strictly to determine orientation and
+ * all recognized text is discarded immediately.
  */
 export async function buildPdfFromUploads(
   files: Array<{ filename: string; buffer: Buffer }>,
@@ -871,7 +811,6 @@ export async function buildPdfFromUploads(
   convertedCount: number;
   pageCount: number;
   rotatedCount: number;
-  ocrText: string;
 }> {
   const enableOcr = options.enableOcr !== false;
 
@@ -886,13 +825,10 @@ export async function buildPdfFromUploads(
       convertedCount: 0,
       pageCount: processed.pageCount,
       rotatedCount: processed.rotatedCount,
-      ocrText: processed.ocrText,
     };
   }
 
   const outPdf = await PDFDocument.create();
-  const helvetica = await outPdf.embedFont(StandardFonts.Helvetica);
-  const textParts: string[] = [];
   let convertedCount = 0;
   let rotatedCount = 0;
 
@@ -902,28 +838,28 @@ export async function buildPdfFromUploads(
       let finalJpg = compressed.jpegBuffer;
       let finalW = compressed.widthPx;
       let finalH = compressed.heightPx;
-      let words: OcrWordBox[] = [];
-      let ocrRotated = false;
+      let ocrRotateDeg: RotationDegrees = 0;
 
       if (enableOcr) {
-        const ocr = await ocrAndAutoOrientRgba(
+        ocrRotateDeg = await detectUprightRotationDeg(
           compressed.rgbaData,
           compressed.widthPx,
           compressed.heightPx
         );
-        if (ocr.appliedRotationDeg !== 0) {
-          ocrRotated = true;
-          finalW = ocr.width;
-          finalH = ocr.height;
+        if (ocrRotateDeg !== 0) {
+          const upright = rotateRgbaClockwise(
+            { data: compressed.rgbaData, width: compressed.widthPx, height: compressed.heightPx },
+            ocrRotateDeg
+          );
+          finalW = upright.width;
+          finalH = upright.height;
           finalJpg = Buffer.from(
-            jpeg.encode({ data: ocr.data, width: ocr.width, height: ocr.height }, GRAYSCALE_JPEG_QUALITY).data
+            jpeg.encode({ data: upright.data, width: finalW, height: finalH }, GRAYSCALE_JPEG_QUALITY).data
           );
         }
-        words = ocr.words;
-        if (ocr.text) textParts.push(ocr.text);
       }
 
-      if (compressed.exifRotated || ocrRotated) {
+      if (compressed.exifRotated || ocrRotateDeg !== 0) {
         rotatedCount++;
       }
 
@@ -937,12 +873,10 @@ export async function buildPdfFromUploads(
         width: pageWidthPt,
         height: pageHeightPt,
       });
-      drawInvisibleOcrLayer(page, helvetica, pageWidthPt, pageHeightPt, finalW, finalH, words);
       convertedCount++;
     } else if (isPdfBuffer(file.buffer)) {
       const processed = await processUploadedPdfBuffer(file.buffer, enableOcr);
       rotatedCount += processed.rotatedCount;
-      if (processed.ocrText) textParts.push(processed.ocrText);
       const srcDoc = await PDFDocument.load(processed.pdfBuffer, { ignoreEncryption: true });
       const copied = await outPdf.copyPages(srcDoc, srcDoc.getPageIndices());
       for (const page of copied) outPdf.addPage(page);
@@ -957,7 +891,6 @@ export async function buildPdfFromUploads(
     convertedCount,
     pageCount: outPdf.getPageCount(),
     rotatedCount,
-    ocrText: textParts.join('\n\n').trim(),
   };
 }
 

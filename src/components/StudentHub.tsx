@@ -121,7 +121,7 @@ export const StudentHub: React.FC<StudentHubProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-2 bg-slate-800 border border-amber-500/40 rounded-lg px-2.5 py-1.5">
               <Coins className="w-3.5 h-3.5 text-amber-400" />
-              <span className="text-[11px] font-bold font-mono text-amber-200 flex items-center gap-2">
+              <span className="text-[11px] font-bold font-mono text-amber-200 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 {ALL_CURRENCY_CODES.map((c) => (
                   <span key={c}>{formatMoney(c, user.wallets?.[c] ?? 0)}</span>
                 ))}

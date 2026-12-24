@@ -1794,7 +1794,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     original_filename: string;
     size_bytes: number;
     student_note: string;
-    ocr_text?: string;
     created_at: string;
   }) => {
     const msgStats = await db.get<{ c: number | string }>(
@@ -1821,7 +1820,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
       originalFilename: row.original_filename,
       sizeBytes: row.size_bytes,
       studentNote: row.student_note,
-      ocrText: row.ocr_text ?? '',
       createdAt: row.created_at,
       messageCount: Number(msgStats?.c ?? 0),
       latestMessage: latestMsg
@@ -1900,22 +1898,20 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         decodedFiles.push({ filename: rf.filename, buffer: buf });
       }
 
-      // Immediately convert JPG(s) to 150 DPI greyscale PDF, auto-rotate upright, and run OCR; raw originals are discarded.
+      // Immediately convert JPG(s)/scans to 100 DPI greyscale PDF and auto-rotate upright;
+      // OCR is used strictly for orientation and discarded immediately. Raw originals are never stored.
       let convertedPdf: Buffer;
       let convertedJpgCount = 0;
       let rotatedPagesCount = 0;
-      let ocrText = '';
       try {
         const built = await buildPdfFromUploads(decodedFiles);
         convertedPdf = built.pdfBuffer;
         convertedJpgCount = built.convertedCount;
         rotatedPagesCount = built.rotatedCount;
-        ocrText = built.ocrText.slice(0, 50_000);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Could not process uploaded files.' });
         return;
       } finally {
-        // Explicitly release references to original upload buffers
         decodedFiles.length = 0;
       }
 
@@ -1929,9 +1925,8 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         original_filename: string;
         pdf_data: Uint8Array;
         student_note: string;
-        ocr_text: string;
       }>(
-        `SELECT id, original_filename, pdf_data, student_note, ocr_text
+        `SELECT id, original_filename, pdf_data, student_note
          FROM pdf_submissions
          WHERE account_number = ? AND app_id = ? AND section_id = ?
          ORDER BY created_at DESC LIMIT 1`,
@@ -1953,20 +1948,14 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
             ? `${existing.student_note}\n${studentNote}`.slice(0, 1000)
             : studentNote
           : existing.student_note;
-        const mergedOcr = ocrText
-          ? existing.ocr_text
-            ? `${existing.ocr_text}\n---\n${ocrText}`.slice(0, 50_000)
-            : ocrText
-          : existing.ocr_text ?? '';
 
         await db.run(
           `UPDATE pdf_submissions
-           SET pdf_data = ?, size_bytes = ?, student_note = ?, ocr_text = ?, created_at = ?
+           SET pdf_data = ?, size_bytes = ?, student_note = ?, ocr_text = '', created_at = ?
            WHERE id = ?`,
           new Uint8Array(mergedPdf),
           mergedPdf.length,
           mergedNote,
-          mergedOcr,
           now,
           existing.id
         );
@@ -1975,7 +1964,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
           appended: true,
           convertedJpgCount,
           rotatedPagesCount,
-          ocrTextLength: ocrText.length,
           submission: await formatSubmissionRow({
             id: existing.id,
             account_number: req.user!.account_number,
@@ -1985,7 +1973,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
             original_filename: existing.original_filename,
             size_bytes: mergedPdf.length,
             student_note: mergedNote,
-            ocr_text: mergedOcr,
             created_at: now,
           }),
         });
@@ -1995,7 +1982,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
       const id = `pdf-${crypto.randomBytes(6).toString('hex')}`;
       await db.run(
         `INSERT INTO pdf_submissions (id, account_number, app_id, section_id, section_title, original_filename, size_bytes, pdf_data, student_note, ocr_text, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
         id,
         req.user!.account_number,
         appId,
@@ -2005,7 +1992,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         convertedPdf.length,
         new Uint8Array(convertedPdf),
         studentNote,
-        ocrText,
         now
       );
 
@@ -2013,7 +1999,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         appended: false,
         convertedJpgCount,
         rotatedPagesCount,
-        ocrTextLength: ocrText.length,
         submission: await formatSubmissionRow({
           id,
           account_number: req.user!.account_number,
@@ -2023,7 +2008,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
           original_filename: filename,
           size_bytes: convertedPdf.length,
           student_note: studentNote,
-          ocr_text: ocrText,
           created_at: now,
         }),
       });
@@ -2035,7 +2019,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     const sectionId = req.query.sectionId ? String(req.query.sectionId) : null;
 
     let sql = `
-      SELECT id, account_number, app_id, section_id, section_title, original_filename, size_bytes, student_note, ocr_text, created_at
+      SELECT id, account_number, app_id, section_id, section_title, original_filename, size_bytes, student_note, created_at
       FROM pdf_submissions
       WHERE account_number = ?
     `;
@@ -2059,7 +2043,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
       original_filename: string;
       size_bytes: number;
       student_note: string;
-      ocr_text: string;
       created_at: string;
     }>(sql, ...params);
 
@@ -2082,7 +2065,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     const sectionId = req.query.sectionId ? String(req.query.sectionId) : null;
 
     let sql = `
-      SELECT p.id, p.account_number, p.app_id, p.section_id, p.section_title, p.original_filename, p.size_bytes, p.student_note, p.ocr_text, p.created_at
+      SELECT p.id, p.account_number, p.app_id, p.section_id, p.section_title, p.original_filename, p.size_bytes, p.student_note, p.created_at
       FROM pdf_submissions p
       INNER JOIN users u ON u.account_number = p.account_number
       WHERE u.class_id = ?
@@ -2107,7 +2090,6 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
       original_filename: string;
       size_bytes: number;
       student_note: string;
-      ocr_text: string;
       created_at: string;
     }>(sql, ...params);
 

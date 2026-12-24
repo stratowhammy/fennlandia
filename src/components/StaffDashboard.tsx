@@ -383,7 +383,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-100 overflow-x-hidden">
-      <header className="bg-slate-900 text-white px-4 py-3 sticky top-0 z-30">
+      <header className="bg-slate-900 text-white px-4 py-3 md:sticky md:top-0 z-30">
         <div className="max-w-[1366px] mx-auto space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3">

@@ -12,7 +12,7 @@ export interface RgbaImage {
   height: number;
 }
 
-export interface OcrWordBox {
+interface OcrWordBox {
   text: string;
   confidence: number;
   x0: number;
@@ -21,31 +21,46 @@ export interface OcrWordBox {
   y1: number;
 }
 
-export interface OcrOrientationResult {
-  data: Uint8Array;
-  width: number;
-  height: number;
-  appliedRotationDeg: RotationDegrees;
-  text: string;
-  words: OcrWordBox[];
-}
-
 const OCR_TIMEOUT_MS = 25_000;
-const PROBE_MAX_DIM = 900;
+const PROBE_MAX_DIM = 700;
 const AXIS_MAX_DIM = 500;
 const OSD_MIN_CONFIDENCE = 1.5;
+const IDLE_TERMINATE_MS = 45_000;
 
 let engWorkerPromise: Promise<Worker> | null = null;
 let osdWorkerPromise: Promise<Worker> | null = null;
 let workerQueue: Promise<void> = Promise.resolve();
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function scheduleIdleTerminate(): void {
+  clearIdleTimer();
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    void terminateOcrWorkers();
+  }, IDLE_TERMINATE_MS);
+  // Never keep the Node process or test runner alive just for the cleanup timer
+  if (typeof idleTimer.unref === 'function') {
+    idleTimer.unref();
+  }
+}
 
 function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+  clearIdleTimer();
   const next = workerQueue.then(fn, fn);
   workerQueue = next.then(
     () => undefined,
     () => undefined
   );
-  return next;
+  return next.finally(() => {
+    scheduleIdleTerminate();
+  });
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -67,7 +82,7 @@ async function getEngWorker(): Promise<Worker> {
         gzip: engData.gzip,
         cacheMethod: 'none',
       });
-      await worker.setParameters({ user_defined_dpi: '150' });
+      await worker.setParameters({ user_defined_dpi: '100' });
       return worker;
     })().catch((err) => {
       engWorkerPromise = null;
@@ -97,6 +112,7 @@ async function getOsdWorker(): Promise<Worker> {
 }
 
 export async function terminateOcrWorkers(): Promise<void> {
+  clearIdleTimer();
   const engP = engWorkerPromise;
   const osdP = osdWorkerPromise;
   engWorkerPromise = null;
@@ -261,7 +277,6 @@ export function estimateLineAxis(
   const h = preview.height;
   const data = preview.data;
 
-  // Compute luminance histogram for Otsu threshold
   const hist = new Uint32Array(256);
   const total = w * h;
   const lumArr = new Uint8Array(total);
@@ -327,7 +342,7 @@ export function estimateLineAxis(
   };
 }
 
-function encodeRgbaToJpeg(img: RgbaImage, quality = 85): Buffer {
+function encodeRgbaToJpeg(img: RgbaImage, quality = 80): Buffer {
   return Buffer.from(jpeg.encode({ data: img.data, width: img.width, height: img.height }, quality).data);
 }
 
@@ -361,11 +376,6 @@ interface RecognitionScore {
   validAlnumChars: number;
 }
 
-/**
- * Scores OCR readability with support for handwritten math & English words.
- * Rewards multi-character words with horizontal bounding boxes and penalizes
- * sideways garbled single-character vertical fragments.
- */
 function scoreRecognition(words: OcrWordBox[]): RecognitionScore {
   let confSum = 0;
   let validCount = 0;
@@ -389,7 +399,6 @@ function scoreRecognition(words: OcrWordBox[]): RecognitionScore {
       weightedCount += geomWeight;
       weightedAlnumChars += alnum.length * geomWeight;
     } else if (alnum.length === 1 && isHorizontal && w.confidence >= 55) {
-      // Very small credit for high-confidence standalone symbols/numbers
       weightedConfSum += w.confidence * 0.1;
       weightedCount += 0.1;
       weightedAlnumChars += 0.1;
@@ -409,70 +418,47 @@ function normalizeRotationDeg(deg: number | null | undefined): RotationDegrees |
   return null;
 }
 
-interface CandidateEval {
-  deg: RotationDegrees;
-  stats: RecognitionScore;
-  text: string;
-  words: OcrWordBox[];
-  fullRes: boolean;
-  rotatedImg?: RgbaImage;
-}
-
 /**
- * Detects upright text orientation using Tesseract OSD with guaranteed fallback
- * across all four rotations (0, 90, 180, 270 CW) and a geometric line-axis
- * projection tiebreaker for sparse/handwritten math pages.
+ * Orientation-only OCR detector. Works strictly on a small <=700px preview to
+ * conserve RAM, discards all recognized text immediately, and returns only the
+ * clockwise rotation angle (0, 90, 180, or 270) needed to orient the page upright.
  */
-export async function ocrAndAutoOrientRgba(
+export async function detectUprightRotationDeg(
   rgba: Uint8Array,
   width: number,
   height: number
-): Promise<OcrOrientationResult> {
-  const original: RgbaImage = { data: rgba, width, height };
+): Promise<RotationDegrees> {
   if (!hasTextLikeContrast(rgba, width, height)) {
-    return { data: rgba, width, height, appliedRotationDeg: 0, text: '', words: [] };
+    return 0;
   }
 
   try {
     return await withTimeout(
       runSerialized(async () => {
+        const probeBase = downscaleRgba({ data: rgba, width, height }, PROBE_MAX_DIM);
         const engWorker = await getEngWorker();
-        const evals = new Map<RotationDegrees, CandidateEval>();
+        const scores = new Map<RotationDegrees, RecognitionScore>();
 
-        const evalAngle = async (deg: RotationDegrees, fullRes: boolean): Promise<CandidateEval> => {
-          const base = fullRes ? original : downscaleRgba(original, PROBE_MAX_DIM);
-          const rotated = rotateRgbaClockwise(base, deg);
-          const jpg = encodeRgbaToJpeg(rotated, fullRes ? 85 : 80);
-          const rec = await engWorker.recognize(jpg, {}, { text: true, blocks: true });
-          const words = extractWordsFromBlocks(rec.data?.blocks);
-          const text = (rec.data?.text ?? '').trim();
-          const stats = scoreRecognition(words);
-          const result: CandidateEval = {
-            deg,
-            stats,
-            text,
-            words,
-            fullRes,
-            ...(fullRes ? { rotatedImg: rotated } : {}),
-          };
-          evals.set(deg, result);
-          return result;
+        const scoreAngle = async (deg: RotationDegrees): Promise<RecognitionScore> => {
+          const rotated = rotateRgbaClockwise(probeBase, deg);
+          const jpg = encodeRgbaToJpeg(rotated, 80);
+          const rec = await engWorker.recognize(jpg, {}, { text: false, blocks: true });
+          const stats = scoreRecognition(extractWordsFromBlocks(rec.data?.blocks));
+          scores.set(deg, stats);
+          return stats;
         };
 
-        // Stage A: Try Tesseract OSD orientation hint first
+        // Stage A: Try Tesseract OSD orientation hint on the compact preview
         let osdRotateDeg: RotationDegrees | null = null;
         let osdScript: string | null = null;
         try {
           const osdWorker = await getOsdWorker();
-          const probeImg = downscaleRgba(original, 1200);
-          const probeJpg = encodeRgbaToJpeg(probeImg, 85);
+          const probeJpg = encodeRgbaToJpeg(probeBase, 80);
           const detectRes = await osdWorker.detect(probeJpg);
           const conf = detectRes.data?.orientation_confidence ?? 0;
           const orientDeg = normalizeRotationDeg(detectRes.data?.orientation_degrees);
           osdScript = detectRes.data?.script ?? null;
           if (conf >= OSD_MIN_CONFIDENCE && orientDeg !== null) {
-            // Tesseract OSD reports the angle the text is tilted clockwise;
-            // rotate by the inverse clockwise angle to return it to upright.
             osdRotateDeg = normalizeRotationDeg(360 - orientDeg);
           }
         } catch {
@@ -480,98 +466,61 @@ export async function ocrAndAutoOrientRgba(
         }
 
         if (osdRotateDeg !== null) {
-          const first = await evalAngle(osdRotateDeg, true);
-          // Only exit early when OSD + English OCR agree strongly on real English text.
-          if (
-            osdScript === 'Latin' &&
-            first.stats.meanWordConf >= 72 &&
-            first.stats.validAlnumChars >= 12
-          ) {
-            const img = first.rotatedImg!;
-            return {
-              data: img.data,
-              width: img.width,
-              height: img.height,
-              appliedRotationDeg: first.deg,
-              text: first.text,
-              words: first.words,
-            };
+          const first = await scoreAngle(osdRotateDeg);
+          if (osdScript === 'Latin' && first.meanWordConf >= 72 && first.validAlnumChars >= 12) {
+            return osdRotateDeg;
           }
 
-          // Check opposite 180° flip immediately (handles blocky/all-caps OSD flips)
           const flippedDeg = normalizeRotationDeg(osdRotateDeg + 180) ?? 0;
-          const second = await evalAngle(flippedDeg, true);
-          if (second.stats.meanWordConf >= 72 && second.stats.validAlnumChars >= 12) {
-            const img = second.rotatedImg!;
-            return {
-              data: img.data,
-              width: img.width,
-              height: img.height,
-              appliedRotationDeg: second.deg,
-              text: second.text,
-              words: second.words,
-            };
+          const second = await scoreAngle(flippedDeg);
+          if (second.meanWordConf >= 72 && second.validAlnumChars >= 12) {
+            return flippedDeg;
           }
         }
 
-        // Stage B: Guarantee ALL 4 angles (0, 90, 180, 270) are evaluated so a
-        // false 0° from OSD never blocks rotating a portrait scan to landscape.
+        // Stage B: Always evaluate any remaining untested angles from [0, 90, 180, 270]
         for (const deg of [0, 90, 180, 270] as const) {
-          if (!evals.has(deg)) {
-            await evalAngle(deg, false);
+          if (!scores.has(deg)) {
+            await scoreAngle(deg);
           }
         }
 
-        const eval0 = evals.get(0)!;
-        const score0 = eval0.stats.score;
-
-        let best = eval0;
+        const stats0 = scores.get(0)!;
+        let bestDeg: RotationDegrees = 0;
+        let bestStats = stats0;
         for (const deg of [90, 180, 270] as const) {
-          const cand = evals.get(deg)!;
-          if (cand.stats.score > best.stats.score) {
-            best = cand;
+          const cand = scores.get(deg)!;
+          if (cand.score > bestStats.score) {
+            bestStats = cand;
+            bestDeg = deg;
           }
         }
 
-        let chosenDeg: RotationDegrees = 0;
-        if (best.deg !== 0) {
-          const clearWin = best.stats.score > score0 * 1.25 + 15 && best.stats.meanWordConf >= 30;
+        if (bestDeg !== 0) {
+          const clearWin = bestStats.score > stats0.score * 1.25 + 15 && bestStats.meanWordConf >= 30;
           const rescuesBlankZero =
-            score0 < 20 && best.stats.validAlnumChars >= 4 && best.stats.meanWordConf >= 28;
+            stats0.score < 20 && bestStats.validAlnumChars >= 4 && bestStats.meanWordConf >= 28;
           if (clearWin || rescuesBlankZero) {
-            chosenDeg = best.deg;
+            return bestDeg;
           }
         }
 
-        // Geometric projection-profile tiebreaker for sparse/equation-heavy scans
-        if (chosenDeg === 0 && best.stats.score < 20) {
-          const axis = estimateLineAxis(original.data, original.width, original.height);
+        // Geometric projection-profile tiebreaker for sparse/equation-heavy sideways scans
+        if (bestStats.score < 20) {
+          const axis = estimateLineAxis(probeBase.data, probeBase.width, probeBase.height);
           if (axis.prefersVerticalLines) {
-            const s90 = evals.get(90)!.stats.score;
-            const s270 = evals.get(270)!.stats.score;
-            chosenDeg = s90 > s270 ? 90 : 270;
+            const s90 = scores.get(90)!.score;
+            const s270 = scores.get(270)!.score;
+            return s90 > s270 ? 90 : 270;
           }
         }
 
-        let finalEval = evals.get(chosenDeg)!;
-        if (!finalEval.fullRes) {
-          finalEval = await evalAngle(chosenDeg, true);
-        }
-
-        const finalImg = finalEval.rotatedImg ?? rotateRgbaClockwise(original, chosenDeg);
-        return {
-          data: finalImg.data,
-          width: finalImg.width,
-          height: finalImg.height,
-          appliedRotationDeg: chosenDeg,
-          text: finalEval.text,
-          words: finalEval.words,
-        };
+        return 0;
       }),
       OCR_TIMEOUT_MS,
       'OCR orientation'
     );
   } catch {
-    return { data: rgba, width, height, appliedRotationDeg: 0, text: '', words: [] };
+    return 0;
   }
 }

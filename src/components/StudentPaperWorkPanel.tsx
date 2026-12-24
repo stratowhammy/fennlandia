@@ -8,6 +8,7 @@ import {
   MessageSquare,
   RotateCw,
   Send,
+  Smartphone,
   Trash2,
 } from 'lucide-react';
 import {
@@ -43,6 +44,64 @@ function fileToBase64(file: File): Promise<string> {
     reader.onerror = () => reject(new Error('Could not read file.'));
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * Pre-downscales JPG photos on the client to 100 DPI US Letter greyscale before
+ * uploading, reducing memory pressure and upload size on mobile devices.
+ */
+async function prepareUploadFileBase64(file: File): Promise<string> {
+  const isJpg = file.type === 'image/jpeg' || /\.jpe?g$/i.test(file.name);
+  if (!isJpg || typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return fileToBase64(file);
+  }
+
+  let objectUrl: string | null = null;
+  try {
+    objectUrl = URL.createObjectURL(file);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = objectUrl!;
+    });
+
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH) return fileToBase64(file);
+
+    const isLandscape = srcW > srcH;
+    const maxW = isLandscape ? 1100 : 850;
+    const maxH = isLandscape ? 850 : 1100;
+    const scale = Math.min(1, maxW / srcW, maxH / srcH);
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return fileToBase64(file);
+
+    ctx.drawImage(img, 0, 0, dstW, dstH);
+    const imageData = ctx.getImageData(0, 0, dstW, dstH);
+    const d = imageData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const y = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      d[i] = y;
+      d[i + 1] = y;
+      d[i + 2] = y;
+    }
+    ctx.putImageData(imageData, 0, 0);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+    canvas.width = 0;
+    canvas.height = 0;
+    return dataUrl;
+  } catch {
+    return fileToBase64(file);
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
@@ -138,7 +197,7 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
       const filesPayload = await Promise.all(
         selectedFiles.map(async (f) => ({
           filename: f.name,
-          dataBase64: await fileToBase64(f),
+          dataBase64: await prepareUploadFileBase64(f),
         }))
       );
       const res = await apiUploadPdfSubmission({
@@ -155,15 +214,12 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
 
       const parts: string[] = [];
       if ((res.convertedJpgCount ?? 0) > 0) {
-        parts.push(`Converted ${res.convertedJpgCount} JPG photo(s) to 150 DPI greyscale PDF`);
+        parts.push(`Converted ${res.convertedJpgCount} JPG photo(s) to 100 DPI greyscale PDF`);
       } else {
         parts.push('Processed PDF');
       }
       if ((res.rotatedPagesCount ?? 0) > 0) {
         parts.push(`auto-rotated ${res.rotatedPagesCount} page(s) upright`);
-      }
-      if ((res.ocrTextLength ?? 0) > 0) {
-        parts.push('added searchable text');
       }
       parts.push(res.appended ? 'and appended to your work for this section!' : 'and turned it in!');
       setSuccessMsg(parts.join(', ').replace(', and ', ' and '));
@@ -281,8 +337,15 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
           Upload Work (PDF or JPG) — {sectionTitle}
         </div>
         <p className="text-[11px] text-slate-600">
-          Upload a PDF or one or more JPG photos of your handwritten work (up to 10 MB each). Photos are automatically rotated upright, converted to a compressed 150 DPI greyscale PDF, made text-searchable, and originals are removed right away. New pages are appended to this section&apos;s notes.
+          Upload a PDF or JPG photos of your handwritten work (up to 10 MB each). Images are automatically rotated upright, compressed to a 100 DPI greyscale PDF, and originals are removed right away. New pages are appended to this section&apos;s notes.
         </p>
+
+        <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px] text-amber-950">
+          <Smartphone className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>
+            <strong>Using a phone?</strong> For best results (and to avoid low-memory errors from full-size camera photos), scan your pages with a photo-scanner app like <strong>Apple Notes</strong>, <strong>Google Drive</strong>, <strong>Adobe Scan</strong>, or <strong>Microsoft Lens</strong> and upload the PDF.
+          </span>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -404,7 +467,7 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
                   <object
                     data={blobUrl}
                     type="application/pdf"
-                    className="w-full h-[360px] rounded-lg border border-slate-200 bg-slate-100"
+                    className="w-full h-[60vh] sm:h-[360px] rounded-lg border border-slate-200 bg-slate-100"
                     aria-label={sub.originalFilename}
                   >
                     <iframe
@@ -413,17 +476,6 @@ export const StudentPaperWorkPanel: React.FC<StudentPaperWorkPanelProps> = ({
                       className="w-full h-full rounded-lg"
                     />
                   </object>
-                )}
-
-                {sub.ocrText && sub.ocrText.trim().length > 0 && (
-                  <details className="bg-blue-50/60 border border-blue-200 rounded-lg px-2.5 py-2 text-xs">
-                    <summary className="font-bold text-blue-900 cursor-pointer select-none">
-                      View Recognized Text
-                    </summary>
-                    <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] text-slate-800 max-h-40 overflow-y-auto bg-white border border-blue-100 rounded p-2">
-                      {sub.ocrText}
-                    </pre>
-                  </details>
                 )}
 
                 {/* Feedback Message Thread */}

@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowLeft,
   CalendarClock,
-  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -69,6 +69,8 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
   const [savingExp, setSavingExp] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const viewerRef = useRef<HTMLElement | null>(null);
+  const listRef = useRef<HTMLElement | null>(null);
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
 
@@ -121,7 +123,6 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
       s.sectionTitle,
       s.originalFilename,
       s.studentNote,
-      s.ocrText ?? '',
     ]
       .join(' ')
       .toLowerCase();
@@ -134,6 +135,9 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
     setActiveSubId(sub.id);
     setPdfLoading(true);
     setMessages([]);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setTimeout(() => viewerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+    }
     try {
       const [blob, msgRes] = await Promise.all([
         apiFetchSubmissionPdfBlob(sub.id),
@@ -217,7 +221,7 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
       {/* Left 4 Columns: Class, Sections, and Turned-In Students */}
-      <aside className="lg:col-span-4 space-y-3">
+      <aside ref={listRef} className="lg:col-span-4 space-y-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <label className="text-xs font-bold text-slate-700">Class:</label>
@@ -406,7 +410,7 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search student #, file, note, or text..."
+              placeholder="Search student #, file, or note..."
               aria-label="Search student submissions"
               className="w-full pl-7 pr-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] focus:outline-none focus:border-blue-600"
             />
@@ -458,7 +462,7 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
       </aside>
 
       {/* Right 8 Columns: Inline PDF Reader & Direct Feedback Box */}
-      <section className="lg:col-span-8">
+      <section ref={viewerRef} className="lg:col-span-8">
         {!activeSub ? (
           <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500 shadow-xs">
             <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
@@ -466,6 +470,14 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
           </div>
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+            <button
+              type="button"
+              onClick={() => listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to List
+            </button>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
               <div className="min-w-0">
                 <div className="text-sm font-black text-slate-900">
@@ -526,7 +538,7 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
             </div>
 
             {/* Inline PDF Reader */}
-            <div className="w-full h-[420px] rounded-xl border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center">
+            <div className="w-full h-[65vh] sm:h-[420px] rounded-xl border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center">
               {pdfLoading ? (
                 <span className="text-xs text-slate-500">Loading PDF document...</span>
               ) : pdfBlobUrl ? (
@@ -546,29 +558,6 @@ export const TeacherPaperWorkPanel: React.FC<TeacherPaperWorkPanelProps> = ({
                 <span className="text-xs text-slate-500">PDF preview unavailable — click Download PDF.</span>
               )}
             </div>
-
-            {activeSub.ocrText && activeSub.ocrText.trim().length > 0 && (
-              <details className="bg-blue-50/60 border border-blue-200 rounded-xl px-3 py-2 text-xs">
-                <summary className="font-bold text-blue-950 cursor-pointer select-none flex items-center justify-between gap-2">
-                  <span>Recognized Text (OCR)</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      void navigator.clipboard?.writeText(activeSub.ocrText ?? '');
-                      onNotify('Copied recognized text to clipboard.');
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-blue-300 hover:bg-blue-100 text-[10px] font-bold text-blue-800 cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3" /> Copy Text
-                  </button>
-                </summary>
-                <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] text-slate-800 max-h-48 overflow-y-auto bg-white border border-blue-100 rounded-lg p-2.5">
-                  {activeSub.ocrText}
-                </pre>
-              </details>
-            )}
 
             {/* Direct Teacher Feedback Box */}
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">

@@ -661,7 +661,6 @@ export interface PdfSubmissionSummary {
   originalFilename: string;
   sizeBytes: number;
   studentNote: string;
-  ocrText?: string;
   createdAt: string;
   messageCount: number;
   latestMessage: SubmissionMessage | null;
@@ -689,7 +688,6 @@ export const apiUploadPdfSubmission = (payload: {
     appended?: boolean;
     convertedJpgCount?: number;
     rotatedPagesCount?: number;
-    ocrTextLength?: number;
   }>('/api/submissions/pdf', {
     method: 'POST',
     body: JSON.stringify(payload),

@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Search,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import { MathFormula, MathText } from '../../components/MathText';
 import {
@@ -117,7 +118,9 @@ export const StandaloneCalc1App: React.FC = () => {
 
   const [activeChapterId, setActiveChapterId] = useState('u1-ch01');
   const [studyTab, setStudyTab] = useState<StudyTab>('concept');
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1024
+  );
   const [expandedUnits, setExpandedUnits] = useState<Record<Calculus1UnitId, boolean>>({
     'unit-1': true,
     'unit-2': false,
@@ -379,6 +382,9 @@ export const StandaloneCalc1App: React.FC = () => {
     setSolutionRevealed(false);
     setSolvedCurrent(false);
     setEmbedAutoplay(false);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setRailOpen(false);
+    }
 
     if (!isFileProtocol && playerRef.current && playerReadyRef.current) {
       pendingSeekGuardRef.current = Date.now() + 2000;
@@ -520,24 +526,26 @@ export const StandaloneCalc1App: React.FC = () => {
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col overflow-x-hidden">
       {/* Top Header Bar */}
       <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30">
-        <div className="max-w-[1366px] mx-auto px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="max-w-[1366px] mx-auto px-2.5 sm:px-3 py-2 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setRailOpen((v) => !v)}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold cursor-pointer shrink-0"
               title={railOpen ? 'Hide chapters list' : 'Show chapters list'}
               aria-label="Toggle chapter list"
+              aria-expanded={railOpen}
             >
               {railOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+              <span className="lg:hidden">Chapters</span>
             </button>
             <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-cyan-500 flex items-center justify-center shrink-0">
+              <div className="hidden sm:flex w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-cyan-500 items-center justify-center shrink-0">
                 <TrendingUp className="w-4 h-4 text-white" />
               </div>
               <div className="truncate">
-                <div className="text-sm font-black truncate leading-tight">Calculus 1 Video Course</div>
-                <div className="text-[10px] text-slate-400 leading-tight">
+                <div className="text-xs sm:text-sm font-black truncate leading-tight">Calculus 1</div>
+                <div className="hidden sm:block text-[10px] text-slate-400 leading-tight">
                   5 Units • 82 Chapters • Interactive Study Applet
                 </div>
               </div>
@@ -545,10 +553,10 @@ export const StandaloneCalc1App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-cyan-500/40 text-xs font-bold text-cyan-200 tabular-nums">
-              {masteredCount} / 82 Completed This Session
+            <span className="px-2 py-1 rounded-lg bg-slate-800 border border-cyan-500/40 text-[11px] sm:text-xs font-bold text-cyan-200 tabular-nums">
+              {masteredCount}/82<span className="hidden sm:inline"> Done</span>
             </span>
-            <div className="relative">
+            <div className="relative hidden md:block">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -556,7 +564,7 @@ export const StandaloneCalc1App: React.FC = () => {
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter chapters..."
                 aria-label="Filter chapters"
-                className="w-40 sm:w-44 pl-7 pr-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
+                className="w-44 pl-7 pr-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400"
               />
             </div>
           </div>
@@ -564,10 +572,48 @@ export const StandaloneCalc1App: React.FC = () => {
       </header>
 
       {/* Main Split-Pane Workspace */}
-      <div className="flex-1 max-w-[1366px] w-full mx-auto flex min-w-0">
+      <div className="flex-1 max-w-[1366px] w-full mx-auto flex min-w-0 relative">
+        {/* Mobile Overlay Backdrop */}
         {railOpen && (
-          <aside className="w-[272px] shrink-0 border-r border-slate-200 bg-white max-h-[calc(100vh-53px)] overflow-y-auto sticky top-[53px]">
-            <div className="p-2 space-y-1.5">
+          <div
+            onClick={() => setRailOpen(false)}
+            className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
+            aria-hidden="true"
+          />
+        )}
+
+        {railOpen && (
+          <aside
+            aria-label="Course chapters"
+            className="fixed inset-y-0 left-0 z-50 w-[86vw] max-w-[320px] bg-white border-r border-slate-200 shadow-2xl flex flex-col lg:static lg:z-auto lg:w-[272px] lg:shrink-0 lg:shadow-none lg:max-h-[calc(100vh-53px)] lg:sticky lg:top-[53px]"
+          >
+            {/* Mobile Drawer Header + Search */}
+            <div className="p-2.5 border-b border-slate-200 bg-slate-50 space-y-2 lg:hidden">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-black text-slate-900">Chapters (82)</span>
+                <button
+                  type="button"
+                  onClick={() => setRailOpen(false)}
+                  aria-label="Close chapters menu"
+                  className="p-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter chapters..."
+                  aria-label="Filter chapters in menu"
+                  className="w-full pl-8 pr-2.5 py-2 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
               {CALCULUS1_UNITS.map((unit) => {
                 const unitChapters = getChaptersByUnit(unit.id);
                 const visibleChapters = filteredQuery
@@ -648,9 +694,9 @@ export const StandaloneCalc1App: React.FC = () => {
           </aside>
         )}
 
-        <main className="flex-1 min-w-0 p-3 space-y-3">
+        <main className="flex-1 min-w-0 p-2.5 sm:p-3 pb-20 lg:pb-4 space-y-3">
           {/* Self-Contained CSS Gradient Chapter Banner (zero external images) */}
-          <div className={`relative h-[88px] rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-gradient-to-r ${bannerGradient}`}>
+          <div className={`relative min-h-[76px] rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-gradient-to-r ${bannerGradient}`}>
             <div
               className="absolute inset-0 opacity-15 pointer-events-none"
               style={{
@@ -658,13 +704,13 @@ export const StandaloneCalc1App: React.FC = () => {
                   'radial-gradient(circle at 82% 30%, rgba(34,211,238,0.65), transparent 45%), radial-gradient(circle at 18% 80%, rgba(59,130,246,0.5), transparent 40%)',
               }}
             />
-            <div className="relative h-full px-4 flex items-center justify-between gap-3 text-white">
-              <div className="min-w-0">
+            <div className="relative px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-white">
+              <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
                   <span className="px-2 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 uppercase">
                     Unit {chapter.unitNumber}
                   </span>
-                  <span className="text-slate-300 tabular-nums">Chapter {chapter.chapterNumber} of 82</span>
+                  <span className="text-slate-300 tabular-nums">Ch {chapter.chapterNumber}/82</span>
                   <span className="text-slate-400 tabular-nums">
                     • {chapter.timestampLabel} · {formatDuration(chapterDuration)}
                   </span>
@@ -679,10 +725,10 @@ export const StandaloneCalc1App: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <h1 className="text-lg font-black truncate mt-0.5">{chapter.title}</h1>
+                <h1 className="text-base sm:text-lg font-black leading-snug mt-0.5">{chapter.title}</h1>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="hidden sm:flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   disabled={!prevCh}
@@ -740,7 +786,7 @@ export const StandaloneCalc1App: React.FC = () => {
 
                 <div className="flex items-center gap-1 shrink-0">
                   {!isPoppedOut ? (
-                    <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[10px] font-bold">
+                    <div className="hidden xl:inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[10px] font-bold">
                       {(
                         [
                           { id: 'compact', label: 'S' },
@@ -788,7 +834,7 @@ export const StandaloneCalc1App: React.FC = () => {
                     onClick={handleTogglePopOut}
                     aria-label={isPoppedOut ? 'Dock video back into page' : 'Pop out video into floating window'}
                     title={isPoppedOut ? 'Dock video' : 'Pop out floating video'}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-bold cursor-pointer ${
+                    className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md font-bold cursor-pointer ${
                       isPoppedOut
                         ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
                         : 'bg-slate-900 hover:bg-slate-700 text-white'
@@ -931,7 +977,7 @@ export const StandaloneCalc1App: React.FC = () => {
 
             {/* Study & Practice Column */}
             <div className={`${gridCols.study} bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden`}>
-              <div className="flex border-b border-slate-200 bg-slate-50 px-2 pt-2 gap-1 text-xs font-bold">
+              <div className="flex overflow-x-auto border-b border-slate-200 bg-slate-50 px-2 pt-2 gap-1 text-xs font-bold">
                 {(
                   [
                     { id: 'concept', label: 'Concept Guide', Icon: BookOpen },
@@ -943,7 +989,7 @@ export const StandaloneCalc1App: React.FC = () => {
                     key={id}
                     type="button"
                     onClick={() => setStudyTab(id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-t-xl border-b-2 transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-t-xl border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
                       studyTab === id
                         ? 'bg-white text-blue-700 border-blue-600'
                         : 'text-slate-600 border-transparent hover:text-slate-900'
@@ -1185,6 +1231,60 @@ export const StandaloneCalc1App: React.FC = () => {
           </div>
         </main>
       </div>
+
+      {/* Thumb-Friendly Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile course navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-2 py-1.5 grid grid-cols-4 gap-1 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]"
+      >
+        <button
+          type="button"
+          onClick={() => setRailOpen((v) => !v)}
+          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+            railOpen ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <PanelLeftOpen className="w-4 h-4 mb-0.5" />
+          Chapters
+        </button>
+        <button
+          type="button"
+          disabled={!prevCh}
+          onClick={() => prevCh && openChapter(prevCh.id)}
+          className="flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+        >
+          <ChevronLeft className="w-4 h-4 mb-0.5" />
+          Prev
+        </button>
+        <button
+          type="button"
+          disabled={!nextCh}
+          onClick={() => nextCh && openChapter(nextCh.id)}
+          className="flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+        >
+          <ChevronRight className="w-4 h-4 mb-0.5" />
+          Next
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudyTab((t) => (t === 'practice' ? 'concept' : 'practice'))}
+          className={`flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+            studyTab === 'practice' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          {studyTab === 'practice' ? (
+            <>
+              <BookOpen className="w-4 h-4 mb-0.5" />
+              Concept
+            </>
+          ) : (
+            <>
+              <ListChecks className="w-4 h-4 mb-0.5" />
+              Practice
+            </>
+          )}
+        </button>
+      </nav>
     </div>
   );
 };
