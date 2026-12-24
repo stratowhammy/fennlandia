@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import Decimal from 'decimal.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { asDbClient, type DbClient } from './dbAdapter';
-import { ensureBankAccount, isMetalCurrency } from './banking';
+import {
+  ensureBankAccount,
+  ensureUnifiedDeltaSynced,
+  isMetalCurrency,
+  syncExchangeDeltaToOverallAccount,
+} from './banking';
 import { SimpleOrderBook, type BookOrder, type OrderBookAssetConfig } from './orderBook';
 
 const BOOK_CONFIGS: Record<TradeableSymbol, OrderBookAssetConfig> = {
@@ -159,11 +164,19 @@ export async function placeExchangeOrder(
         const buyerDelta = await ensureSimUserBalance(tx, params.accountNumber, 'DELTA');
         const buyerAsset = await ensureSimUserBalance(tx, params.accountNumber, params.symbol);
         const debitDelta = gross.plus(entryTax);
+        const nextBuyerDelta = round4(Decimal.max(0, new Decimal(buyerDelta.balance).minus(debitDelta)));
         await tx.run(
           "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
-          round4(Decimal.max(0, new Decimal(buyerDelta.balance).minus(debitDelta))),
+          nextBuyerDelta,
           now,
           params.accountNumber
+        );
+        await syncExchangeDeltaToOverallAccount(
+          tx,
+          params.accountNumber,
+          nextBuyerDelta,
+          -round4(debitDelta),
+          `Bought ${round4(fQty)} ${params.symbol} @ Δ${round4(tr.price)}`
         );
         await tx.run(
           'UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
@@ -175,11 +188,19 @@ export async function placeExchangeOrder(
         if (tr.sellerId !== 'MARKET_MAKER' && tr.sellerId !== params.accountNumber) {
           const sellerDelta = await ensureSimUserBalance(tx, tr.sellerId, 'DELTA');
           const sellerAsset = await ensureSimUserBalance(tx, tr.sellerId, params.symbol);
+          const nextSellerDelta = round4(new Decimal(sellerDelta.balance).plus(gross));
           await tx.run(
             "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
-            round4(new Decimal(sellerDelta.balance).plus(gross)),
+            nextSellerDelta,
             now,
             tr.sellerId
+          );
+          await syncExchangeDeltaToOverallAccount(
+            tx,
+            tr.sellerId,
+            nextSellerDelta,
+            round4(gross),
+            `Limit sell filled: ${round4(fQty)} ${params.symbol} @ Δ${round4(tr.price)}`
           );
           await tx.run(
             'UPDATE sim_user_balances SET escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
@@ -200,11 +221,19 @@ export async function placeExchangeOrder(
           params.accountNumber,
           params.symbol
         );
+        const nextSellerDelta = round4(new Decimal(sellerDelta.balance).plus(netProceeds));
         await tx.run(
           "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
-          round4(new Decimal(sellerDelta.balance).plus(netProceeds)),
+          nextSellerDelta,
           now,
           params.accountNumber
+        );
+        await syncExchangeDeltaToOverallAccount(
+          tx,
+          params.accountNumber,
+          nextSellerDelta,
+          round4(netProceeds),
+          `Sold ${round4(fQty)} ${params.symbol} @ Δ${round4(tr.price)}`
         );
         if (tr.buyerId !== 'MARKET_MAKER' && tr.buyerId !== params.accountNumber) {
           const buyerDelta = await ensureSimUserBalance(tx, tr.buyerId, 'DELTA');
@@ -281,12 +310,20 @@ export async function placeExchangeOrder(
       const resAsset = params.side === 'SELL' ? round4(rem) : 0;
       if (params.side === 'BUY' && resDelta > 0) {
         const b = await ensureSimUserBalance(tx, params.accountNumber, 'DELTA');
+        const nextAvail = round4(Decimal.max(0, new Decimal(b.balance).minus(resDelta)));
         await tx.run(
           "UPDATE sim_user_balances SET balance = ?, escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
-          round4(Decimal.max(0, new Decimal(b.balance).minus(resDelta))),
+          nextAvail,
           round4(new Decimal(b.escrowedBalance).plus(resDelta)),
           now,
           params.accountNumber
+        );
+        await syncExchangeDeltaToOverallAccount(
+          tx,
+          params.accountNumber,
+          nextAvail,
+          -resDelta,
+          `Escrowed for limit BUY ${params.symbol} @ Δ${placed.order.price}`
         );
       } else if (params.side === 'SELL' && resAsset > 0) {
         const b = await ensureSimUserBalance(tx, params.accountNumber, params.symbol);
@@ -376,12 +413,20 @@ export async function cancelExchangeOrder(
     await tx.run("UPDATE sim_open_orders SET status = 'CANCELLED', remaining = 0, updated_at = ? WHERE id = ?", now, ord.id);
     if (Number(ord.reserved_delta) > 0) {
       const b = await ensureSimUserBalance(tx, accountNumber, 'DELTA');
+      const nextAvail = round4(new Decimal(b.balance).plus(ord.reserved_delta));
       await tx.run(
         "UPDATE sim_user_balances SET balance = ?, escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
-        round4(new Decimal(b.balance).plus(ord.reserved_delta)),
+        nextAvail,
         round4(Decimal.max(0, new Decimal(b.escrowedBalance).minus(ord.reserved_delta))),
         now,
         accountNumber
+      );
+      await syncExchangeDeltaToOverallAccount(
+        tx,
+        accountNumber,
+        nextAvail,
+        round4(ord.reserved_delta),
+        `Cancelled limit BUY order #${numericOrderId} (${ord.symbol})`
       );
     }
     if (Number(ord.reserved_asset) > 0) {
@@ -624,6 +669,9 @@ interface SimAssetRow {
 }
 
 async function ensureSimUserBalance(db: DbClient, accountNumber: string, symbol: string) {
+  if (symbol === 'DELTA') {
+    return ensureUnifiedDeltaSynced(db, accountNumber);
+  }
   let row = await db.get<{ balance: number; staked_balance: number; escrowed_balance: number }>(
     'SELECT balance, staked_balance, escrowed_balance FROM sim_user_balances WHERE account_number = ? AND symbol = ?',
     accountNumber,
@@ -922,11 +970,19 @@ export async function executeSpotTrade(
         );
       }
       const receivedAsset = qty.minus(protocolFeeAsset);
+      const nextBuyerDelta = round4(new Decimal(deltaBal.balance).minus(totalDeltaCost));
       await tx.run(
         "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
-        round4(new Decimal(deltaBal.balance).minus(totalDeltaCost)),
+        nextBuyerDelta,
         now,
         params.accountNumber
+      );
+      await syncExchangeDeltaToOverallAccount(
+        tx,
+        params.accountNumber,
+        nextBuyerDelta,
+        -round4(totalDeltaCost),
+        `Bought ${round4(qty)} ${params.symbol} @ Δ${round4(price)}`
       );
       await tx.run(
         'UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
@@ -953,11 +1009,19 @@ export async function executeSpotTrade(
         params.accountNumber,
         params.symbol
       );
+      const nextSellerDelta = round4(new Decimal(deltaBal.balance).plus(netDeltaProceeds));
       await tx.run(
         "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
-        round4(new Decimal(deltaBal.balance).plus(netDeltaProceeds)),
+        nextSellerDelta,
         now,
         params.accountNumber
+      );
+      await syncExchangeDeltaToOverallAccount(
+        tx,
+        params.accountNumber,
+        nextSellerDelta,
+        round4(netDeltaProceeds),
+        `Sold ${round4(qty)} ${params.symbol} @ Δ${round4(price)}`
       );
       await tx.run(
         'UPDATE sim_assets SET last_student_sell = last_student_sell + ? WHERE symbol = ?',
@@ -1031,8 +1095,11 @@ export async function bridgeBankMetalToExchange(
   const amt = new Decimal(params.amount);
   if (amt.lte(0)) throw new Error('Transfer amount must be positive.');
   const upper = params.currencyCode.toUpperCase();
-  if (!isMetalCurrency(upper) && upper !== 'DELTA') {
-    throw new Error('Only BRONZE, SILVER, GOLD, or DELTA can be bridged between Bank and Exchange.');
+  if (upper === 'DELTA') {
+    throw new Error('Delta (Δ) is automatically shared across your account, National Reserve Bank, and the Exchange — no manual transfer needed.');
+  }
+  if (!isMetalCurrency(upper)) {
+    throw new Error('Only BRONZE, SILVER, or GOLD can be bridged between Bank and Exchange.');
   }
 
   const now = new Date().toISOString();
@@ -1481,6 +1548,7 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
   let openOrders: Array<Record<string, unknown>> = [];
   let myTrades: Array<Record<string, unknown>> = [];
   if (accountNumber) {
+    await ensureUnifiedDeltaSynced(db, accountNumber);
     const bRows = await db.all<{ symbol: string; balance: number; staked_balance: number; escrowed_balance: number }>(
       'SELECT symbol, balance, staked_balance, escrowed_balance FROM sim_user_balances WHERE account_number = ?',
       accountNumber

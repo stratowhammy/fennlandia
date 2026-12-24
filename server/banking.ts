@@ -1448,36 +1448,44 @@ export async function verifyPublicSerial(
 /**
  * Keeps a user's unified Delta (Δ) balance synchronized across
  * National Reserve Bank (bank_accounts) and the Exchange (sim_user_balances).
+ * When `absoluteBalance` is provided, both mirrors are set directly to it.
  */
 export async function syncDeltaWithBankAndExchange(
   dbOrClient: DbClient | DatabaseSync,
   accountNumber: string,
   deltaChange: number,
-  reason: string
+  reason: string,
+  absoluteBalance?: number
 ): Promise<void> {
-  if (!deltaChange || !Number.isFinite(deltaChange)) return;
+  if (!Number.isFinite(deltaChange)) return;
+  if (absoluteBalance === undefined && !deltaChange) return;
   const db = asDbClient(dbOrClient);
   const now = new Date().toISOString();
 
   // 1. Update National Reserve Bank DELTA account
   const acc = await ensureBankAccount(db, NATIONAL_RESERVE_BANK_ID, accountNumber, 'DELTA');
-  const nextBank = Math.max(0, round4(new Decimal(acc.balance).plus(deltaChange)));
+  const nextBank =
+    absoluteBalance !== undefined
+      ? Math.max(0, round4(absoluteBalance))
+      : Math.max(0, round4(new Decimal(acc.balance).plus(deltaChange)));
   await db.run('UPDATE bank_accounts SET balance = ?, updated_at = ? WHERE id = ?', nextBank, now, acc.id);
-  await db.run(
-    `INSERT INTO bank_ledger_entries (id, bank_id, bank_account_id, account_number, currency_code, entry_type, amount_delta, balance_after, reference_type, reference_id, actor_account_number, note, created_at)
-     VALUES (?, ?, ?, ?, 'DELTA', ?, ?, ?, 'APP_DELTA', ?, ?, ?, ?)`,
-    `led-${crypto.randomUUID()}`,
-    NATIONAL_RESERVE_BANK_ID,
-    acc.id,
-    accountNumber,
-    deltaChange >= 0 ? 'APP_EARNING_DEPOSIT' : 'APP_SPEND',
-    round4(deltaChange),
-    nextBank,
-    `delta-${Date.now()}`,
-    accountNumber,
-    reason,
-    now
-  );
+  if (Math.abs(deltaChange) > 0.00005) {
+    await db.run(
+      `INSERT INTO bank_ledger_entries (id, bank_id, bank_account_id, account_number, currency_code, entry_type, amount_delta, balance_after, reference_type, reference_id, actor_account_number, note, created_at)
+       VALUES (?, ?, ?, ?, 'DELTA', ?, ?, ?, 'APP_DELTA', ?, ?, ?, ?)`,
+      `led-${crypto.randomUUID()}`,
+      NATIONAL_RESERVE_BANK_ID,
+      acc.id,
+      accountNumber,
+      deltaChange >= 0 ? 'APP_EARNING_DEPOSIT' : 'APP_SPEND',
+      round4(deltaChange),
+      nextBank,
+      `delta-${Date.now()}`,
+      accountNumber,
+      reason,
+      now
+    );
+  }
 
   // 2. Mirror DELTA balance on the Exchange trading wallet
   const existing = await db.get<{ balance: number }>(
@@ -1485,23 +1493,170 @@ export async function syncDeltaWithBankAndExchange(
     accountNumber
   );
   if (!existing) {
+    const seed =
+      absoluteBalance !== undefined
+        ? Math.max(0, round4(absoluteBalance))
+        : Math.max(0, round4(deltaChange));
     await db.run(
       `INSERT INTO sim_user_balances (account_number, symbol, balance, staked_balance, escrowed_balance, updated_at)
        VALUES (?, 'DELTA', ?, 0, 0, ?)
        ON CONFLICT (account_number, symbol) DO UPDATE SET balance = ?, updated_at = ?`,
       accountNumber,
-      Math.max(0, round4(deltaChange)),
+      seed,
       now,
-      Math.max(0, round4(deltaChange)),
+      seed,
       now
     );
   } else {
-    const nextSim = Math.max(0, round4(new Decimal(existing.balance).plus(deltaChange)));
+    const nextSim =
+      absoluteBalance !== undefined
+        ? Math.max(0, round4(absoluteBalance))
+        : Math.max(0, round4(new Decimal(existing.balance).plus(deltaChange)));
     await db.run(
       "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
       nextSim,
       now,
       accountNumber
+    );
+  }
+}
+
+/**
+ * Ensures a user's unified Delta (Δ) row exists on the Exchange and National Reserve Bank,
+ * seeding from the highest existing overall balance (user_wallets.delta, bank_accounts.DELTA, users.platform_points)
+ * if they don't have a sim_user_balances.DELTA row yet.
+ */
+export async function ensureUnifiedDeltaSynced(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string
+): Promise<{ balance: number; stakedBalance: number; escrowedBalance: number }> {
+  const db = asDbClient(dbOrClient);
+  const existing = await db.get<{ balance: number; staked_balance: number; escrowed_balance: number }>(
+    "SELECT balance, staked_balance, escrowed_balance FROM sim_user_balances WHERE account_number = ? AND symbol = 'DELTA'",
+    accountNumber
+  );
+  if (existing) {
+    return {
+      balance: Number(existing.balance),
+      stakedBalance: Number(existing.staked_balance),
+      escrowedBalance: Number(existing.escrowed_balance),
+    };
+  }
+
+  const now = new Date().toISOString();
+  const walletRow = await db.get<{ balance: number }>(
+    "SELECT balance FROM user_wallets WHERE account_number = ? AND currency_code = 'delta'",
+    accountNumber
+  );
+  const userRow = await db.get<{ platform_points: number }>(
+    'SELECT platform_points FROM users WHERE account_number = ?',
+    accountNumber
+  );
+  const bankAcc = await ensureBankAccount(db, NATIONAL_RESERVE_BANK_ID, accountNumber, 'DELTA');
+
+  const walletDelta = Number(walletRow?.balance ?? 0);
+  const platformPoints = Number(userRow?.platform_points ?? 0);
+  const bankDelta = Number(bankAcc.balance ?? 0);
+  const seed = Math.max(0, round4(Math.max(walletDelta, bankDelta, platformPoints)));
+
+  await db.run(
+    `INSERT INTO sim_user_balances (account_number, symbol, balance, staked_balance, escrowed_balance, updated_at)
+     VALUES (?, 'DELTA', ?, 0, 0, ?)
+     ON CONFLICT (account_number, symbol) DO NOTHING`,
+    accountNumber,
+    seed,
+    now
+  );
+
+  if (seed > bankDelta + 0.0001) {
+    await db.run('UPDATE bank_accounts SET balance = ?, updated_at = ? WHERE id = ?', seed, now, bankAcc.id);
+    await db.run(
+      `INSERT INTO bank_ledger_entries (id, bank_id, bank_account_id, account_number, currency_code, entry_type, amount_delta, balance_after, reference_type, reference_id, actor_account_number, note, created_at)
+       VALUES (?, ?, ?, ?, 'DELTA', 'APP_EARNING_DEPOSIT', ?, ?, 'APP_DELTA', ?, ?, ?, ?)`,
+      `led-${crypto.randomUUID()}`,
+      NATIONAL_RESERVE_BANK_ID,
+      bankAcc.id,
+      accountNumber,
+      round4(seed - bankDelta),
+      seed,
+      `unified-sync-${Date.now()}`,
+      accountNumber,
+      'Unified Delta balance synced to National Reserve Bank',
+      now
+    );
+  }
+
+  if (seed > walletDelta + 0.0001) {
+    const roundedWallet = new Decimal(seed).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
+    await db.run(
+      `INSERT INTO user_wallets (account_number, currency_code, balance)
+       VALUES (?, 'delta', ?)
+       ON CONFLICT (account_number, currency_code) DO UPDATE SET balance = ?`,
+      accountNumber,
+      roundedWallet,
+      roundedWallet
+    );
+  }
+
+  const finalRow = await db.get<{ balance: number; staked_balance: number; escrowed_balance: number }>(
+    "SELECT balance, staked_balance, escrowed_balance FROM sim_user_balances WHERE account_number = ? AND symbol = 'DELTA'",
+    accountNumber
+  );
+  return {
+    balance: Number(finalRow?.balance ?? seed),
+    stakedBalance: Number(finalRow?.staked_balance ?? 0),
+    escrowedBalance: Number(finalRow?.escrowed_balance ?? 0),
+  };
+}
+
+/**
+ * Mirrors an updated available Exchange DELTA balance back to the user's overall account
+ * (user_wallets.delta, users.platform_points) and National Reserve Bank (bank_accounts.DELTA).
+ */
+export async function syncExchangeDeltaToOverallAccount(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string,
+  newAvailableDelta: number,
+  deltaChange: number,
+  note: string
+): Promise<void> {
+  const db = asDbClient(dbOrClient);
+  const now = new Date().toISOString();
+  const safeVal = Math.max(0, round4(newAvailableDelta));
+  const walletVal = new Decimal(safeVal).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
+
+  await db.run(
+    `INSERT INTO user_wallets (account_number, currency_code, balance)
+     VALUES (?, 'delta', ?)
+     ON CONFLICT (account_number, currency_code) DO UPDATE SET balance = ?`,
+    accountNumber,
+    walletVal,
+    walletVal
+  );
+
+  await db.run(
+    'UPDATE users SET platform_points = ? WHERE account_number = ?',
+    Math.max(0, Math.round(safeVal)),
+    accountNumber
+  );
+
+  const acc = await ensureBankAccount(db, NATIONAL_RESERVE_BANK_ID, accountNumber, 'DELTA');
+  await db.run('UPDATE bank_accounts SET balance = ?, updated_at = ? WHERE id = ?', safeVal, now, acc.id);
+  if (Math.abs(deltaChange) > 0.00005) {
+    await db.run(
+      `INSERT INTO bank_ledger_entries (id, bank_id, bank_account_id, account_number, currency_code, entry_type, amount_delta, balance_after, reference_type, reference_id, actor_account_number, note, created_at)
+       VALUES (?, ?, ?, ?, 'DELTA', ?, ?, ?, 'MARKET_SIM', ?, ?, ?, ?)`,
+      `led-${crypto.randomUUID()}`,
+      NATIONAL_RESERVE_BANK_ID,
+      acc.id,
+      accountNumber,
+      deltaChange >= 0 ? 'EXCHANGE_CREDIT' : 'EXCHANGE_DEBIT',
+      round4(deltaChange),
+      safeVal,
+      `ex-${Date.now()}`,
+      accountNumber,
+      note,
+      now
     );
   }
 }

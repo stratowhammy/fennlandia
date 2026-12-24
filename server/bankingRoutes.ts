@@ -6,6 +6,7 @@ import {
   ALL_BANK_CURRENCIES,
   METAL_CURRENCIES,
   createCustomBank,
+  ensureUnifiedDeltaSynced,
   getBankEnabledCurrencies,
   getMetalReserveStatus,
   isMetalCurrency,
@@ -44,6 +45,7 @@ import {
   unstakeOhm,
   type TradeableSymbol,
 } from './marketSim';
+import { creditWallet } from './market';
 
 interface MinimalUser {
   account_number: string;
@@ -133,6 +135,7 @@ export function mountBankingAndSimRoutes(
 
   app.get('/api/me/banking', requireAuth, async (req: AuthedReq, res) => {
     const accNum = req.user!.account_number;
+    await ensureUnifiedDeltaSynced(db, accNum);
     const uRow = await db.get<{ primary_bank_id: string | null }>(
       'SELECT primary_bank_id FROM users WHERE account_number = ?',
       accNum
@@ -863,8 +866,35 @@ export function mountBankingAndSimRoutes(
     const accountNumber = String(req.body?.accountNumber ?? '').trim();
     const symbol = String(req.body?.symbol ?? 'DELTA').toUpperCase();
     const amount = Number(req.body?.amount ?? 0);
-    if (!accountNumber || amount <= 0) return res.status(400).json({ error: 'Provide account number and positive amount.' });
+    if (!accountNumber || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'Provide account number and positive amount.' });
+    }
+    const targetUser = await db.get<{ account_number: string }>(
+      'SELECT account_number FROM users WHERE account_number = ?',
+      accountNumber
+    );
+    if (!targetUser) {
+      return res.status(404).json({ error: `Account #${accountNumber} not found.` });
+    }
     const now = new Date().toISOString();
+    if (symbol === 'DELTA') {
+      await ensureUnifiedDeltaSynced(db, accountNumber);
+      const balance = await creditWallet(db, accountNumber, 'delta', amount);
+      await db.run(
+        'UPDATE users SET platform_points = ? WHERE account_number = ?',
+        Math.max(0, Math.round(balance)),
+        accountNumber
+      );
+      await db.run(
+        `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
+         VALUES (?, ?, 'exchange', 'staff_delta_grant', 'delta', ?, 'Delta granted by staff', ?)`,
+        `pt-${crypto.randomBytes(6).toString('hex')}`,
+        accountNumber,
+        amount,
+        now
+      );
+      return res.json({ ok: true, unifiedDelta: true, balance });
+    }
     await db.run(
       `INSERT INTO sim_user_balances (account_number, symbol, balance, staked_balance, escrowed_balance, updated_at)
        VALUES (?, ?, ?, 0, 0, ?)
@@ -874,6 +904,6 @@ export function mountBankingAndSimRoutes(
       amount,
       now
     );
-    return res.json({ ok: true });
+    return res.json({ ok: true, unifiedDelta: false });
   });
 }

@@ -134,7 +134,7 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
           ))}
         </div>
         <div className="flex flex-wrap gap-2 items-center border-t border-slate-200 pt-2">
-          <span className="text-xs font-bold text-slate-600">Grant Exchange Funds:</span>
+          <span className="text-xs font-bold text-slate-600">Grant Account / Exchange Funds (Δ goes to overall account + Exchange):</span>
           <input type="text" value={grantAcc} onChange={(e) => setGrantAcc(e.target.value)} placeholder="Account #" className="w-28 rounded border border-slate-300 px-2 py-1 text-xs font-mono" />
           <select value={grantSym} onChange={(e) => setGrantSym(e.target.value)} className="rounded border border-slate-300 px-2 py-1 text-xs">
             {['DELTA', 'GOLD', 'SILVER', 'BRONZE', 'ELM', 'OHM', 'PRV'].map((s) => <option key={s} value={s}>{s}</option>)}

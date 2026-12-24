@@ -68,6 +68,15 @@ export const App: React.FC = () => {
     setTimeout(() => setExportToast(null), 4000);
   };
 
+  const refreshUser = () => {
+    apiMe()
+      .then((res) => {
+        setUser(res.user);
+        setApps(res.apps);
+      })
+      .catch(() => {});
+  };
+
   // Restore session from server on page load
   useEffect(() => {
     const token = getAuthToken();
@@ -217,7 +226,10 @@ export const App: React.FC = () => {
         <BankingPortal
           user={user}
           defaultTab="banker"
-          onBack={() => setStudentView('hub')}
+          onBack={() => {
+            refreshUser();
+            setStudentView('hub');
+          }}
         />
       );
     }
@@ -246,7 +258,10 @@ export const App: React.FC = () => {
       <BankingPortal
         user={user}
         defaultTab="accounts"
-        onBack={() => setStudentView('hub')}
+        onBack={() => {
+          refreshUser();
+          setStudentView('hub');
+        }}
       />
     );
   }
@@ -256,7 +271,10 @@ export const App: React.FC = () => {
     return (
       <MarketExchange
         user={user}
-        onBack={() => setStudentView('hub')}
+        onBack={() => {
+          refreshUser();
+          setStudentView('hub');
+        }}
       />
     );
   }

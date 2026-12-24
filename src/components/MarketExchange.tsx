@@ -797,11 +797,11 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
                 <ArrowRightLeft className="w-4 h-4" /> National Reserve Bank Bridge
               </h3>
               <p className="small muted" style={{ margin: 0 }}>
-                Move paper-backed metal bills or Δ 1:1 between your National Reserve Bank account and the exchange.
+                Your earned and granted Delta (Δ) is automatically available here and across your overall account. Use this bridge to move paper-backed metal bills (Bronze, Silver, Gold) 1:1 between the bank and exchange.
               </p>
               <div style={{ display: 'flex', gap: 8 }}>
                 <select value={bridgeAsset} onChange={(e) => setBridgeAsset(e.target.value)} style={{ flex: 1 }}>
-                  {['BRONZE', 'SILVER', 'GOLD', 'DELTA'].map((c) => <option key={c} value={c}>{c}</option>)}
+                  {['BRONZE', 'SILVER', 'GOLD'].map((c) => <option key={c} value={c}>{c}</option>)}
                 </select>
                 <input type="number" min={1} value={bridgeAmt} onChange={(e) => setBridgeAmt(Math.max(1, Number(e.target.value)))} style={{ width: 90 }} />
               </div>

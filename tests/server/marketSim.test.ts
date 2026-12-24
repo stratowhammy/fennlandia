@@ -263,4 +263,151 @@ describe('Fennlandia 0xExchange & Market Simulator Engine', () => {
     expect(settle.governorActive).toBe(true);
     expect(settle.ohmDistributed).toBeGreaterThan(0);
   });
+
+  it('unifies Delta across overall account, National Reserve Bank, and Exchange for earnings, trades, cancels, staff grants, and legacy wallets', async () => {
+    const adminAuth = { Authorization: `Bearer ${await login('900001', 'Admin2026')}` };
+    const teacherAuth = { Authorization: `Bearer ${await login('800001', 'Teach2026')}` };
+
+    const gen = await req('/api/classes/cls-starter-1/accounts', {
+      method: 'POST',
+      headers: teacherAuth,
+      body: JSON.stringify({ count: 2 }),
+    });
+    const [s1, s2] = gen.data.accounts ?? gen.data.created ?? gen.data.createdAccounts;
+    const s1Auth = { Authorization: `Bearer ${await login(s1.accountNumber, s1.password)}` };
+    const s2Auth = { Authorization: `Bearer ${await login(s2.accountNumber, s2.password)}` };
+
+    // 1. Earning Delta from apps immediately makes it available on the Exchange with zero manual transfer
+    const fa = await req('/api/apps/financial-algebra/award', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({ ruleKey: 'fa_practice_stage1', reason: 'Practice stage 1' }),
+    });
+    expect(fa.status).toBe(200);
+    const setRes = await req('/api/set/solo/score', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({ secondsRemaining: 10, setsInBoard: 2 }),
+    });
+    expect(setRes.status).toBe(200);
+
+    const earnedTotal = Number(setRes.data.wallets.delta);
+    expect(earnedTotal).toBeGreaterThan(0);
+
+    const mktAfterEarn = await req('/api/sim/market', { headers: s1Auth });
+    expect(mktAfterEarn.data.balances.DELTA.balance).toBeCloseTo(earnedTotal, 2);
+    const bankAfterEarn = await req('/api/me/banking', { headers: s1Auth });
+    const bankDeltaEarn = bankAfterEarn.data.accounts.find((a: { currency_code: string }) => a.currency_code === 'DELTA');
+    expect(Number(bankDeltaEarn.balance)).toBeCloseTo(earnedTotal, 2);
+
+    // Can buy directly with earned Delta without any grant or manual bridge
+    const buyWithEarned = await req('/api/sim/orders', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({ symbol: 'BRONZE', side: 'BUY', type: 'MARKET', quantity: 5 }),
+    });
+    expect(buyWithEarned.status).toBe(201);
+    expect(buyWithEarned.data.filledQuantity).toBeCloseTo(5, 2);
+
+    // Verify deduction reflected equally across overall account, bank, and exchange
+    const meAfterBuy = await req('/api/auth/me', { headers: s1Auth });
+    const mktAfterBuy = await req('/api/sim/market', { headers: s1Auth });
+    const bankAfterBuy = await req('/api/me/banking', { headers: s1Auth });
+    const exDeltaAfterBuy = Number(mktAfterBuy.data.balances.DELTA.balance);
+    const bankDeltaAfterBuy = Number(
+      bankAfterBuy.data.accounts.find((a: { currency_code: string }) => a.currency_code === 'DELTA').balance
+    );
+    expect(exDeltaAfterBuy).toBeLessThan(earnedTotal);
+    expect(meAfterBuy.data.user.wallets.delta).toBeCloseTo(exDeltaAfterBuy, 2);
+    expect(meAfterBuy.data.user.platformPoints).toBe(Math.round(exDeltaAfterBuy));
+    expect(bankDeltaAfterBuy).toBeCloseTo(exDeltaAfterBuy, 2);
+
+    // Sell BRONZE back -> credit reflected equally across all three
+    const sellRes = await req('/api/sim/orders', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({ symbol: 'BRONZE', side: 'SELL', type: 'MARKET', quantity: 5 }),
+    });
+    expect(sellRes.status).toBe(201);
+    const meAfterSell = await req('/api/auth/me', { headers: s1Auth });
+    const mktAfterSell = await req('/api/sim/market', { headers: s1Auth });
+    const bankAfterSell = await req('/api/me/banking', { headers: s1Auth });
+    const exDeltaAfterSell = Number(mktAfterSell.data.balances.DELTA.balance);
+    const bankDeltaAfterSell = Number(
+      bankAfterSell.data.accounts.find((a: { currency_code: string }) => a.currency_code === 'DELTA').balance
+    );
+    expect(exDeltaAfterSell).toBeGreaterThan(exDeltaAfterBuy);
+    expect(meAfterSell.data.user.wallets.delta).toBeCloseTo(exDeltaAfterSell, 2);
+    expect(meAfterSell.data.user.platformPoints).toBe(Math.round(exDeltaAfterSell));
+    expect(bankDeltaAfterSell).toBeCloseTo(exDeltaAfterSell, 2);
+
+    // Limit buy escrow + cancel refund keeps all three in lockstep
+    const bronzePrice = Number(mktAfterSell.data.assets.find((a: { symbol: string }) => a.symbol === 'BRONZE').current_price);
+    const limBuy = await req('/api/sim/orders', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({ symbol: 'BRONZE', side: 'BUY', type: 'LIMIT', price: Number((bronzePrice * 0.96).toFixed(2)), quantity: 5 }),
+    });
+    expect(limBuy.status).toBe(201);
+    const meEscrow = await req('/api/auth/me', { headers: s1Auth });
+    const mktEscrow = await req('/api/sim/market', { headers: s1Auth });
+    expect(meEscrow.data.user.wallets.delta).toBeLessThan(meAfterSell.data.user.wallets.delta);
+    expect(meEscrow.data.user.wallets.delta).toBeCloseTo(Number(mktEscrow.data.balances.DELTA.balance), 2);
+
+    const cancelRes = await req(`/api/sim/orders/${limBuy.data.order.orderId}`, { method: 'DELETE', headers: s1Auth });
+    expect(cancelRes.status).toBe(200);
+    const meRefund = await req('/api/auth/me', { headers: s1Auth });
+    const mktRefund = await req('/api/sim/market', { headers: s1Auth });
+    const bankRefund = await req('/api/me/banking', { headers: s1Auth });
+    expect(meRefund.data.user.wallets.delta).toBeCloseTo(exDeltaAfterSell, 2);
+    expect(Number(mktRefund.data.balances.DELTA.balance)).toBeCloseTo(exDeltaAfterSell, 2);
+    expect(
+      Number(bankRefund.data.accounts.find((a: { currency_code: string }) => a.currency_code === 'DELTA').balance)
+    ).toBeCloseTo(exDeltaAfterSell, 2);
+
+    // 2. Staff grant of DELTA goes to overall account + bank + exchange + point_transactions
+    const grantRes = await req('/api/admin/sim/grant', {
+      method: 'POST',
+      headers: adminAuth,
+      body: JSON.stringify({ accountNumber: s1.accountNumber, symbol: 'DELTA', amount: 250 }),
+    });
+    expect(grantRes.status).toBe(200);
+    expect(grantRes.data.unifiedDelta).toBe(true);
+
+    const meAfterGrant = await req('/api/auth/me', { headers: s1Auth });
+    const mktAfterGrant = await req('/api/sim/market', { headers: s1Auth });
+    const bankAfterGrant = await req('/api/me/banking', { headers: s1Auth });
+    const histAfterGrant = await req('/api/points/history', { headers: s1Auth });
+    const expectedAfterGrant = exDeltaAfterSell + 250;
+    expect(meAfterGrant.data.user.wallets.delta).toBeCloseTo(expectedAfterGrant, 2);
+    expect(meAfterGrant.data.user.platformPoints).toBe(Math.round(expectedAfterGrant));
+    expect(Number(mktAfterGrant.data.balances.DELTA.balance)).toBeCloseTo(expectedAfterGrant, 2);
+    expect(
+      Number(bankAfterGrant.data.accounts.find((a: { currency_code: string }) => a.currency_code === 'DELTA').balance)
+    ).toBeCloseTo(expectedAfterGrant, 2);
+    expect(histAfterGrant.data.transactions.some((t: { rule_key: string; delta_points: number }) => t.rule_key === 'staff_delta_grant' && Number(t.delta_points) === 250)).toBe(true);
+
+    // 3. Reject manual DELTA bridge (no longer separate!)
+    const bridgeFail = await req('/api/sim/bridge', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({ bankId: 'bank-national-reserve', currencyCode: 'DELTA', amount: 10, direction: 'TO_EXCHANGE' }),
+    });
+    expect(bridgeFail.status).toBe(400);
+
+    // 4. Legacy user with user_wallets.delta > 0 and NO sim_user_balances row auto-syncs on market visit & trade
+    db.prepare(
+      "INSERT INTO user_wallets (account_number, currency_code, balance) VALUES (?, 'delta', 120) ON CONFLICT (account_number, currency_code) DO UPDATE SET balance = 120"
+    ).run(s2.accountNumber);
+    db.prepare("DELETE FROM sim_user_balances WHERE account_number = ? AND symbol = 'DELTA'").run(s2.accountNumber);
+
+    const s2Mkt = await req('/api/sim/market', { headers: s2Auth });
+    expect(Number(s2Mkt.data.balances.DELTA.balance)).toBeCloseTo(120, 2);
+    const s2Buy = await req('/api/sim/orders', {
+      method: 'POST',
+      headers: s2Auth,
+      body: JSON.stringify({ symbol: 'BRONZE', side: 'BUY', type: 'MARKET', quantity: 5 }),
+    });
+    expect(s2Buy.status).toBe(201);
+  });
 });

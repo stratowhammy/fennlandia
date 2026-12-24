@@ -170,19 +170,21 @@ export async function creditWallet(
     accountNumber,
     currencyCode
   );
-  if (clean > 0) {
+  const newBalance = round2(Number(row?.balance ?? 0));
+  if (clean > 0 && currencyCode === 'delta') {
     try {
       await syncDeltaWithBankAndExchange(
         db,
         accountNumber,
         clean,
-        `Earned Δ${clean} (${currencyCode})`
+        `Earned Δ${clean}`,
+        newBalance
       );
     } catch {
       // Non-fatal: wallet credit already succeeded
     }
   }
-  return round2(Number(row?.balance ?? 0));
+  return newBalance;
 }
 
 export async function debitWallet(
@@ -209,14 +211,15 @@ export async function debitWallet(
     accountNumber,
     currencyCode
   );
-  if (clean > 0) {
+  const newBalance = round2(Math.max(0, Number(row?.balance ?? 0)));
+  if (clean > 0 && currencyCode === 'delta') {
     try {
-      await syncDeltaWithBankAndExchange(db, accountNumber, -clean, `Spent Δ${clean}`);
+      await syncDeltaWithBankAndExchange(db, accountNumber, -clean, `Spent Δ${clean}`, newBalance);
     } catch {
       // Non-fatal
     }
   }
-  return { ok: true, balance: round2(Math.max(0, Number(row?.balance ?? 0))) };
+  return { ok: true, balance: newBalance };
 }
 
 export async function awardTrophy(
