@@ -4,6 +4,11 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { asDbClient, createPostgresClient, wrapSqliteDb, type DbClient } from './dbAdapter';
+import {
+  buildBankingAndSimDDL,
+  seedBankingAndSimAsync,
+  seedBankingAndSimSync,
+} from './bankingSchema';
 
 const requireNode = createRequire(import.meta.url);
 const { DatabaseSync: DatabaseSyncCtor } = requireNode('node:sqlite') as typeof import('node:sqlite');
@@ -373,6 +378,7 @@ function initSchema(db: DatabaseSync) {
       password_hash TEXT NOT NULL,
       initial_password TEXT,
       class_id TEXT,
+      primary_bank_id TEXT,
       platform_points INTEGER NOT NULL DEFAULT 0,
       created_by TEXT,
       created_at TEXT NOT NULL,
@@ -583,6 +589,7 @@ function initSchema(db: DatabaseSync) {
       created_at TEXT NOT NULL
     );
   `);
+  db.exec(buildBankingAndSimDDL('sqlite'));
 }
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
@@ -616,6 +623,7 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
     { table: 'classes', column: 'notes_expiration_enabled', sql: 'ALTER TABLE classes ADD COLUMN notes_expiration_enabled INTEGER NOT NULL DEFAULT 1;' },
     { table: 'classes', column: 'archived', sql: 'ALTER TABLE classes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;' },
     { table: 'classes', column: 'archived_at', sql: 'ALTER TABLE classes ADD COLUMN archived_at TEXT;' },
+    { table: 'users', column: 'primary_bank_id', sql: 'ALTER TABLE users ADD COLUMN primary_bank_id TEXT;' },
   ].filter((m) => !hasColumn(db, m.table, m.column));
 
   const needsWalletRebuild = !getTableSql('user_wallets').includes("'sigma'");
@@ -858,6 +866,8 @@ function seedDefaults(db: DatabaseSync) {
     insAuction.run('auc-starter-form', 'formative', now, endsAt);
     insAuction.run('auc-starter-summ', 'summative', now, endsAt);
   }
+
+  seedBankingAndSimSync(db, APP_CATALOG, ALL_CURRENCY_CODES);
 }
 
 async function initPostgresSchema(db: DbClient): Promise<void> {
@@ -868,6 +878,7 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
       password_hash TEXT NOT NULL,
       initial_password TEXT,
       class_id TEXT,
+      primary_bank_id TEXT,
       platform_points INTEGER NOT NULL DEFAULT 0,
       created_by TEXT,
       created_at TEXT NOT NULL,
@@ -1075,10 +1086,12 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
       created_at TEXT NOT NULL
     );
   `);
+  await db.exec(buildBankingAndSimDDL('postgres'));
 }
 
 async function migratePostgresSchema(db: DbClient): Promise<void> {
   await db.exec(`
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS primary_bank_id TEXT;
     ALTER TABLE ec_auctions ADD COLUMN IF NOT EXISTS auction_currency TEXT;
     ALTER TABLE ec_auctions ADD COLUMN IF NOT EXISTS starting_price DOUBLE PRECISION;
     ALTER TABLE ec_auctions DROP CONSTRAINT IF EXISTS ec_auctions_ec_type_check;
@@ -1257,6 +1270,8 @@ async function seedDefaultsAsync(db: DbClient): Promise<void> {
       endsAt
     );
   }
+
+  await seedBankingAndSimAsync(db, APP_CATALOG, ALL_CURRENCY_CODES);
 }
 
 export async function generateUniqueNumericAccount(

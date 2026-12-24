@@ -8,6 +8,7 @@ import {
   FileText,
   Gavel,
   KeyRound,
+  Landmark,
   LogOut,
   Plus,
   RefreshCw,
@@ -67,6 +68,7 @@ import {
   type TeacherSummaryRow,
 } from '../api/client';
 import { ALGEBRA2_SKILLS, type Algebra2State } from '../apps/algebra2/generators';
+import type { Algebra2PlatformState } from '../apps/algebra2/suite/runtime.js';
 import {
   ALL_CROSSROADS_SKILLS,
   CROSSROADS_SKILL_LABELS,
@@ -87,20 +89,23 @@ import { formatCurrency } from '../math/decimalConfig';
 import { computeAccountSummaryStats, formatDuration } from '../state/accounts';
 import { normalizeModuleProgress, normalizeSimulatorState, type SimulatorState } from '../state/store';
 import { TeacherPaperWorkPanel } from './TeacherPaperWorkPanel';
+import { StaffBankingPanel } from './StaffBankingPanel';
 
 interface StaffDashboardProps {
   user: PlatformUser;
   apps: AppCatalogEntry[];
   onOpenChangePassword: () => void;
+  onOpenBankerConsole?: () => void;
   onLogout: () => void;
 }
 
-type StaffTab = 'classes' | 'analytics' | 'paperwork' | 'store' | 'auctions' | 'answerKeys' | 'admin';
+type StaffTab = 'classes' | 'analytics' | 'paperwork' | 'store' | 'auctions' | 'banking' | 'answerKeys' | 'admin';
 
 export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   user,
   apps,
   onOpenChangePassword,
+  onOpenBankerConsole,
   onLogout,
 }) => {
   const isAdmin = user.role === 'admin';
@@ -368,7 +373,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   }, [analyticsData]);
 
   const faSummary = useMemo(() => (faState ? computeAccountSummaryStats(faState) : null), [faState]);
-  const a2State = (analyticsData?.apps['algebra2-practice']?.state as Algebra2State | undefined) ?? null;
+  const a2State = (analyticsData?.apps['algebra2-practice']?.state as (Algebra2State & Algebra2PlatformState) | undefined) ?? null;
   const g24State = (analyticsData?.apps['game-24']?.state as Game24State | undefined) ?? null;
   const crState = useMemo(() => {
     const raw = analyticsData?.apps['crossroads-simulator']?.state;
@@ -444,6 +449,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               { id: 'paperwork' as const, label: 'Paper Work', icon: FileText },
               { id: 'store' as const, label: 'Classroom Store', icon: ShoppingBag },
               { id: 'auctions' as const, label: 'Extra Credit Auctions', icon: Gavel },
+              { id: 'banking' as const, label: 'Banks & Market Sim', icon: Landmark },
               { id: 'answerKeys' as const, label: 'Answer Keys', icon: FileSearch },
               ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin Settings', icon: Settings }] : []),
             ].map(({ id, label, icon: Icon }) => (
@@ -850,13 +856,58 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 {/* App 2 & 3 Side-by-side */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2">
-                    <h3 className="text-sm font-bold text-slate-900">2. Algebra 2 Practice</h3>
+                    <h3 className="text-sm font-bold text-slate-900">2. Algebra 2 Practice &amp; Test Prep</h3>
                     {!a2State ? (
                       <p className="text-xs text-slate-500">No activity recorded yet.</p>
+                    ) : Array.isArray(a2State.moduleSummaries) && a2State.moduleSummaries.length > 0 ? (
+                      <>
+                        <div className="text-xs text-slate-700 flex flex-wrap gap-x-2 gap-y-1">
+                          <span>Solved: <strong>{a2State.practiceSolved ?? a2State.totalSolved}</strong></span>
+                          <span>• Points: <strong>α{a2State.points ?? 0}</strong></span>
+                          <span>• Certificates: <strong>{a2State.certificates ?? 0} / 12</strong></span>
+                          <span>• Cups: <strong>🥇 {a2State.gold ?? 0} · 🥈 {a2State.silver ?? 0} · 🥉 {a2State.bronze ?? 0}</strong></span>
+                        </div>
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 text-left">
+                              <th className="p-1.5 border border-slate-200">Module</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Practice</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Diag</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Test A</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Test B</th>
+                              <th className="p-1.5 border border-slate-200 text-right">Certs</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {a2State.moduleSummaries.map((mod) => (
+                              <tr key={mod.id}>
+                                <td className="p-1.5 border border-slate-200 font-medium">
+                                  M{mod.number}: {mod.shortTitle}
+                                </td>
+                                <td className="p-1.5 border border-slate-200 text-right text-emerald-700 font-bold">
+                                  {mod.practiceSolved}/{mod.practiceTotal}
+                                </td>
+                                <td className="p-1.5 border border-slate-200 text-right">
+                                  {mod.bestDiag ? `${mod.bestDiag.score}/${mod.bestDiag.total}` : '—'}
+                                </td>
+                                <td className="p-1.5 border border-slate-200 text-right">
+                                  {mod.bestTestA ? `${mod.bestTestA.score}/${mod.bestTestA.total}` : '—'}
+                                </td>
+                                <td className="p-1.5 border border-slate-200 text-right">
+                                  {mod.bestTestB ? `${mod.bestTestB.score}/${mod.bestTestB.total}` : '—'}
+                                </td>
+                                <td className="p-1.5 border border-slate-200 text-right">
+                                  {mod.certificates}/3
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </>
                     ) : (
                       <>
                         <div className="text-xs text-slate-700">
-                          Solved: <strong>{a2State.totalSolved}</strong> / {a2State.totalAttempts} attempts • Best Streak: <strong>{a2State.bestStreak}</strong>
+                          Solved: <strong>{a2State.totalSolved}</strong> / {a2State.totalAttempts} attempts • Best Streak: <strong>{a2State.bestStreak ?? 0}</strong>
                         </div>
                         <table className="w-full text-[11px] border-collapse">
                           <thead>
@@ -1301,6 +1352,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
         )}
 
         {/* TAB 3B: EXTRA CREDIT & BROWN POUND AUCTIONS */}
+        {activeTab === 'banking' && (
+          <StaffBankingPanel
+            user={user}
+            onOpenBankerConsole={() => onOpenBankerConsole?.()}
+          />
+        )}
+
         {activeTab === 'auctions' && (
           <div className="space-y-4">
             <section className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">

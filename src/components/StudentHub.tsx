@@ -8,6 +8,8 @@ import {
   Gamepad2,
   Gavel,
   KeyRound,
+  Landmark,
+  LineChart,
   LogOut,
   Shapes,
   ShoppingBag,
@@ -34,6 +36,8 @@ interface StudentHubProps {
   onLaunchApp: (appId: AppId) => void;
   onOpenStore: () => void;
   onOpenMarket: () => void;
+  onOpenBanking: () => void;
+  onOpenExchange: () => void;
   onOpenChangePassword: () => void;
   onLogout: () => void;
 }
@@ -62,6 +66,8 @@ export const StudentHub: React.FC<StudentHubProps> = ({
   onLaunchApp,
   onOpenStore,
   onOpenMarket,
+  onOpenBanking,
+  onOpenExchange,
   onOpenChangePassword,
   onLogout,
 }) => {
@@ -132,6 +138,22 @@ export const StudentHub: React.FC<StudentHubProps> = ({
                 <Trophy className="w-3.5 h-3.5 text-amber-300" /> {user.ecHoldings.trophies}
               </span>
             )}
+            <button
+              type="button"
+              onClick={onOpenBanking}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-bold cursor-pointer"
+            >
+              <Landmark className="w-3.5 h-3.5" />
+              {user.isBanker ? 'Bank (Banker)' : 'My Bank'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenExchange}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-bold cursor-pointer"
+            >
+              <LineChart className="w-3.5 h-3.5" />
+              Exchange
+            </button>
             <button
               type="button"
               onClick={onOpenMarket}

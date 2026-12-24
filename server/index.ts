@@ -9,6 +9,7 @@ import {
   resolveDatabasePath,
 } from './db';
 import { tickAuctions } from './market';
+import { advanceSimTick, processPrvQueueAndOhmUnlocks } from './marketSim';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const HOST = process.env.HOST ?? '0.0.0.0';
@@ -60,6 +61,29 @@ async function main() {
       });
   }, 60_000);
 
+  // Run 60-second PRV queue / OHM unlock sweep and 15-minute market sim tick
+  let simQueueRunning = false;
+  const simQueueTimer = setInterval(() => {
+    if (simQueueRunning) return;
+    simQueueRunning = true;
+    processPrvQueueAndOhmUnlocks(db)
+      .catch((err) => console.error('Market sim queue sweep error:', err))
+      .finally(() => {
+        simQueueRunning = false;
+      });
+  }, 60_000);
+
+  let simTickRunning = false;
+  const simTickTimer = setInterval(() => {
+    if (simTickRunning) return;
+    simTickRunning = true;
+    advanceSimTick(db)
+      .catch((err) => console.error('Market sim tick error:', err))
+      .finally(() => {
+        simTickRunning = false;
+      });
+  }, 15 * 60_000);
+
   // Serve built frontend in production when dist/ exists
   const distDir = path.join(process.cwd(), 'dist');
   if (fs.existsSync(distDir)) {
@@ -98,6 +122,8 @@ async function main() {
     console.log(`Received ${signal}; closing database and shutting down...`);
     clearInterval(auctionTimer);
     clearInterval(expirationTimer);
+    clearInterval(simQueueTimer);
+    clearInterval(simTickTimer);
     server.close(() => {
       db.close().finally(() => process.exit(0));
     });

@@ -7,6 +7,7 @@ import {
   type CurrencyCode,
 } from './db';
 import { asDbClient, type DbClient } from './dbAdapter';
+import { syncAppCurrencyDepositToPrimaryBank } from './banking';
 
 export type EcType = 'formative' | 'summative';
 export type AuctionType = 'formative' | 'summative' | 'brown_pound';
@@ -169,6 +170,19 @@ export async function creditWallet(
     accountNumber,
     currencyCode
   );
+  if (clean > 0) {
+    try {
+      await syncAppCurrencyDepositToPrimaryBank(
+        db,
+        accountNumber,
+        currencyCode,
+        clean,
+        `Earned ${clean} ${currencyCode} (auto-deposited)`
+      );
+    } catch {
+      // Non-fatal: wallet credit already succeeded
+    }
+  }
   return round2(Number(row?.balance ?? 0));
 }
 

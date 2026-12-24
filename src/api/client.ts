@@ -54,6 +54,9 @@ export interface PlatformUser {
   classId: string | null;
   className: string | null;
   teacherAccountNumber: string | null;
+  primaryBankId?: string | null;
+  isBanker?: boolean;
+  bankerBanks?: Array<{ bankId: string; bankName: string; shortCode: string }>;
   platformPoints: number;
   wallets: Record<CurrencyCode, number>;
   ecHoldings: UserEcHoldings;

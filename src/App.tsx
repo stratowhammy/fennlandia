@@ -17,6 +17,8 @@ import { CrossroadsSimulatorApp } from './apps/crossroads-simulator/CrossroadsSi
 import { Game24App } from './apps/game24/Game24App';
 import { SetGameApp } from './apps/setgame/SetGameApp';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
+import { BankingPortal } from './components/BankingPortal';
+import { MarketExchange } from './components/MarketExchange';
 import { CheckpointDossier } from './components/CheckpointDossier';
 import { ExtraCreditMarket } from './components/ExtraCreditMarket';
 import { FormulaPlaybook } from './components/FormulaPlaybook';
@@ -38,7 +40,7 @@ import {
   type SimulatorState,
 } from './state/store';
 
-type StudentView = 'hub' | 'store' | 'market' | AppId;
+type StudentView = 'hub' | 'store' | 'market' | 'banking' | 'exchange' | AppId;
 
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
@@ -210,12 +212,22 @@ export const App: React.FC = () => {
 
   // Staff View (Teacher or Admin)
   if (user.role === 'teacher' || user.role === 'admin') {
+    if (studentView === 'banking') {
+      return (
+        <BankingPortal
+          user={user}
+          defaultTab="banker"
+          onBack={() => setStudentView('hub')}
+        />
+      );
+    }
     return (
       <>
         <StaffDashboard
           user={user}
           apps={apps}
           onOpenChangePassword={() => setShowChangePassword(true)}
+          onOpenBankerConsole={() => setStudentView('banking')}
           onLogout={handleLogout}
         />
         {showChangePassword && (
@@ -225,6 +237,27 @@ export const App: React.FC = () => {
           />
         )}
       </>
+    );
+  }
+
+  // Student View: Banking Portal
+  if (studentView === 'banking') {
+    return (
+      <BankingPortal
+        user={user}
+        defaultTab="accounts"
+        onBack={() => setStudentView('hub')}
+      />
+    );
+  }
+
+  // Student View: Fennlandia Market Exchange
+  if (studentView === 'exchange') {
+    return (
+      <MarketExchange
+        user={user}
+        onBack={() => setStudentView('hub')}
+      />
     );
   }
 
@@ -288,6 +321,7 @@ export const App: React.FC = () => {
   if (studentView === 'algebra2-practice') {
     return (
       <Algebra2App
+        accountNumber={user.accountNumber}
         onBack={() => setStudentView('hub')}
         onPointsUpdated={handlePointsUpdated}
       />
@@ -434,6 +468,8 @@ export const App: React.FC = () => {
         onLaunchApp={(appId) => setStudentView(appId)}
         onOpenStore={() => setStudentView('store')}
         onOpenMarket={() => setStudentView('market')}
+        onOpenBanking={() => setStudentView('banking')}
+        onOpenExchange={() => setStudentView('exchange')}
         onOpenChangePassword={() => setShowChangePassword(true)}
         onLogout={handleLogout}
       />

@@ -56,6 +56,8 @@ import {
   type EcType,
 } from './market';
 import { createSetRoomManager, type SetRoomMode } from './setRooms';
+import { getUserBankerAssignments } from './banking';
+import { mountBankingAndSimRoutes } from './bankingRoutes';
 
 interface UserRow {
   account_number: string;
@@ -152,6 +154,9 @@ async function sanitizeUser(db: DbClient, user: UserRow) {
     classId: user.class_id,
     className,
     teacherAccountNumber,
+    primaryBankId: (user as UserRow & { primary_bank_id?: string | null }).primary_bank_id ?? null,
+    isBanker: (await getUserBankerAssignments(db, user.account_number)).length > 0,
+    bankerBanks: await getUserBankerAssignments(db, user.account_number),
     platformPoints: user.platform_points,
     wallets: await getWallets(db, user.account_number),
     ecHoldings: await ensureUserHoldings(db, user.account_number),
@@ -2649,6 +2654,8 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     });
     sendJsonBackup(res, `fennlandia-backup-all-users-${dateStamp()}.json`, payload);
   });
+
+  mountBankingAndSimRoutes(app, db, requireAuth, requireRole);
 
   return app;
 }
