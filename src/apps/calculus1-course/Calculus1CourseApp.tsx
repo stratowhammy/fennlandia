@@ -98,6 +98,10 @@ const DOCK_GRID_CLASSES: Record<DockSize, { player: string; study: string }> = {
   wide: { player: 'xl:col-span-6', study: 'xl:col-span-6' },
 };
 
+function isProseAnswer(text: string): boolean {
+  return /\b(?!lim\b|sin\b|cos\b|tan\b|sec\b|csc\b|cot\b|ln\b|log\b|exp\b|inf\b|pi\b|DNE\b)[a-zA-Z]{2,}\s+[a-zA-Z]{2,}/.test(text);
+}
+
 function clampFloatPos(x: number, y: number, width: number): { x: number; y: number } {
   if (typeof window === 'undefined') return { x, y };
   const maxX = Math.max(8, window.innerWidth - width - 12);
@@ -1081,7 +1085,11 @@ export const Calculus1CourseApp: React.FC<Calculus1CourseAppProps> = ({
                     </ol>
                     <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-sm font-bold text-emerald-950 flex flex-wrap items-center gap-2">
                       <span>Final Answer:</span>
-                      <MathFormula value={chapter.workedExample.finalAnswer} />
+                      {isProseAnswer(chapter.workedExample.finalAnswer) ? (
+                        <MathText text={chapter.workedExample.finalAnswer} />
+                      ) : (
+                        <MathFormula value={chapter.workedExample.finalAnswer} />
+                      )}
                     </div>
                   </div>
                 )}

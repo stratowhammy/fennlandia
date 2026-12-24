@@ -164,6 +164,31 @@ describe('Paper Work PDF Uploads, Inline Viewer Access & Direct Feedback API', (
     expect(thread.data.messages).toHaveLength(2);
     expect(thread.data.messages[0].body).toBe('Great factoring on step 2!');
     expect(thread.data.messages[1].body).toBe('Thank you!');
+
+    // Manual 90° clockwise rotation works for authorized student/teacher & blocks unrelated student
+    const s2Rotate = await api(`/api/submissions/${subId}/rotate`, 'POST', s2Token, { degrees: 90 });
+    expect(s2Rotate.status).toBe(403);
+
+    const freshPdfDoc = await PDFDocument.create();
+    freshPdfDoc.addPage([612, 792]);
+    const freshPdfBytes = Buffer.from(await freshPdfDoc.save());
+    const rotUpload = await api('/api/submissions/pdf', 'POST', s1Token, {
+      appId: 'calculus1-course',
+      sectionId: 'u1-ch09',
+      sectionTitle: 'Chapter 9: Trig Limits',
+      filename: 'rotate-me.pdf',
+      dataBase64: freshPdfBytes.toString('base64'),
+    });
+    expect(rotUpload.status).toBe(201);
+    const rotSubId = rotUpload.data.submission.id as string;
+    const rotRes = await api(`/api/submissions/${rotSubId}/rotate`, 'POST', t1Token, { degrees: 90 });
+    expect(rotRes.status).toBe(200);
+    expect(rotRes.data.rotatedDegrees).toBe(90);
+    const rotFile = await fetch(`${baseUrl}/api/submissions/${rotSubId}/file`, {
+      headers: { Authorization: `Bearer ${s1Token}` },
+    });
+    const rotDoc = await PDFDocument.load(Buffer.from(await rotFile.arrayBuffer()));
+    expect(rotDoc.getPage(0).getRotation().angle).toBe(90);
   });
 
   it('converts multi-JPG uploads to 150 DPI greyscale PDFs, appends to section notes, supports bulk exports, admin purge & 6-month expiration', async () => {

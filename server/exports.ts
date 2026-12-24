@@ -358,10 +358,11 @@ export async function buildBackupExport(
           size_bytes: number;
           pdf_data?: Uint8Array;
           student_note: string;
+          ocr_text: string;
           created_at: string;
         }>(
           `SELECT id, app_id, section_id, section_title, original_filename, size_bytes,
-                  pdf_data, student_note, created_at
+                  pdf_data, student_note, ocr_text, created_at
            FROM pdf_submissions
            WHERE account_number = ?
            ORDER BY created_at ASC, id ASC`,
@@ -376,10 +377,11 @@ export async function buildBackupExport(
           size_bytes: number;
           pdf_data?: Uint8Array;
           student_note: string;
+          ocr_text: string;
           created_at: string;
         }>(
           `SELECT id, app_id, section_id, section_title, original_filename, size_bytes,
-                  student_note, created_at
+                  student_note, ocr_text, created_at
            FROM pdf_submissions
            WHERE account_number = ?
            ORDER BY created_at ASC, id ASC`,
@@ -411,6 +413,7 @@ export async function buildBackupExport(
         originalFilename: s.original_filename,
         sizeBytes: s.size_bytes,
         studentNote: s.student_note,
+        ocrText: s.ocr_text ?? '',
         createdAt: s.created_at,
         ...(includePdfs && s.pdf_data
           ? { dataBase64: Buffer.from(s.pdf_data).toString('base64') }

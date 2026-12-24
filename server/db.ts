@@ -570,6 +570,7 @@ function initSchema(db: DatabaseSync) {
       size_bytes INTEGER NOT NULL,
       pdf_data BLOB NOT NULL,
       student_note TEXT NOT NULL DEFAULT '',
+      ocr_text TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     );
 
@@ -759,6 +760,10 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
   const setExp = db.prepare('UPDATE classes SET notes_expires_at = ? WHERE id = ?');
   for (const row of unscheduled) {
     setExp.run(addMonthsIso(row.created_at, 6), row.id);
+  }
+
+  if (!hasColumn(db, 'pdf_submissions', 'ocr_text')) {
+    db.exec("ALTER TABLE pdf_submissions ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''");
   }
 }
 
@@ -1057,6 +1062,7 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
       size_bytes INTEGER NOT NULL,
       pdf_data BYTEA NOT NULL,
       student_note TEXT NOT NULL DEFAULT '',
+      ocr_text TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     );
 
@@ -1083,6 +1089,7 @@ async function migratePostgresSchema(db: DbClient): Promise<void> {
     ALTER TABLE classes ADD COLUMN IF NOT EXISTS notes_expiration_enabled INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE classes ADD COLUMN IF NOT EXISTS archived INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE classes ADD COLUMN IF NOT EXISTS archived_at TEXT;
+    ALTER TABLE pdf_submissions ADD COLUMN IF NOT EXISTS ocr_text TEXT NOT NULL DEFAULT '';
   `);
 
   const unscheduled = await db.all<{ id: string; created_at: string }>(

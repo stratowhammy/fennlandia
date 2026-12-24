@@ -70,7 +70,7 @@ export function toLatex(raw: string): string {
   if (!s) return '';
 
   // Already contains explicit LaTeX commands — normalize only Unicode minus/primes safely
-  const hasExplicitLatex = /\\(?:frac|int|lim|sum|sqrt|sin|cos|tan|ln|log|pi|infty|cdot|times|le|ge|neq|pm|Rightarrow|Leftrightarrow)/.test(s);
+  const hasExplicitLatex = /\\(?:frac|int|lim|sum|sqrt|sin|cos|tan|ln|log|pi|infty|cdot|times|le|ge|neq|pm|Rightarrow|Leftrightarrow|text|left|right|big)/.test(s);
   if (hasExplicitLatex) {
     return s
       .replaceAll('−', '-')
@@ -103,14 +103,14 @@ export function toLatex(raw: string): string {
     (_m, idx: string, lo: string, hi: string) => `\\sum_{${idx}=${lo.trim()}}^{${hi.trim()}}`
   );
 
-  // Integrals with Unicode/ASCII bounds
+  // Integrals with Unicode/ASCII bounds (supports 1 level of nested parens like u(x))
   // Case: ∫_(a)^(b) or ∫_a^b
   s = s.replace(
-    /∫\s*_\(\s*([^)]+?)\s*\)\s*\^\(\s*([^)]+?)\s*\)/g,
+    /∫\s*_\(\s*((?:[^()]|\([^()]*\))+?)\s*\)\s*\^\(\s*((?:[^()]|\([^()]*\))+?)\s*\)/g,
     (_m, a: string, b: string) => `\\int_{${a.trim()}}^{${b.trim()}}`
   );
   s = s.replace(
-    /∫\s*_([a-zA-Z0-9-]+)\s*\^\(\s*([^)]+?)\s*\)/g,
+    /∫\s*_([a-zA-Z0-9-]+)\s*\^\(\s*((?:[^()]|\([^()]*\))+?)\s*\)/g,
     (_m, a: string, b: string) => `\\int_{${a.trim()}}^{${b.trim()}}`
   );
   s = s.replace(
@@ -121,8 +121,11 @@ export function toLatex(raw: string): string {
   s = s.replace(/∫ₐᵇ/g, '\\int_{a}^{b}');
   s = s.replace(/∫ᵇₐ/g, '\\int_{b}^{a}');
   s = s.replace(/∫ₐᶜ/g, '\\int_{a}^{c}');
+  s = s.replace(/∫ᵇᶜ/g, '\\int_{b}^{c}');
+  s = s.replace(/∫ᶜᵇ/g, '\\int_{c}^{b}');
+  s = s.replace(/∫ᶜᵈ/g, '\\int_{c}^{d}');
   s = s.replace(/∫ₐˣ/g, '\\int_{a}^{x}');
-  s = s.replace(/∫([₀₁₂₃₄₅₆₇₈₉ₐₓₙₖᵢ₋]+)\s*\^\(\s*([^)]+?)\s*\)/g, (_m, lo: string, hi: string) => {
+  s = s.replace(/∫([₀₁₂₃₄₅₆₇₈₉ₐₓₙₖᵢ₋]+)\s*\^\(\s*((?:[^()]|\([^()]*\))+?)\s*\)/g, (_m, lo: string, hi: string) => {
     const loM = [...lo].map((c) => SUBSCRIPT_MAP[c] ?? c).join('');
     return `\\int_{${loM}}^{${hi.trim()}}`;
   });
@@ -141,6 +144,10 @@ export function toLatex(raw: string): string {
   });
   s = s.replace(/∫/g, '\\int ');
 
+  // Evaluation bar: |_(x=a) -> \big|_{x=a}
+  s = s.replace(/\|_\(\s*([^)]+?)\s*\)/g, '\\big|_{$1}');
+  s = s.replace(/\|_([a-zA-Z0-9=]+)/g, '\\big|_{$1}');
+
   // Cube & square roots
   s = s.replace(/∛\(\s*([^)]+?)\s*\)/g, '\\sqrt[3]{$1}');
   s = s.replace(/∛([a-zA-Z0-9]+)/g, '\\sqrt[3]{$1}');
@@ -151,6 +158,9 @@ export function toLatex(raw: string): string {
   // Convert Unicode subscripts & superscripts after handling integral bounds
   s = convertUnicodeSubscripts(s);
   s = convertUnicodeSuperscripts(s);
+
+  // Convert multi-letter word subscripts outside braces: Area_above -> Area_{\text{above}}
+  s = s.replace(/(?<![\\])([a-zA-Z])_([a-zA-Z]{2,})\b/g, '$1_{\\text{$2}}');
 
   // Convert parenthesized exponents: x^(3x) -> x^{3x}
   s = s.replace(/\^\(\s*([^)]+?)\s*\)/g, '^{$1}');
@@ -184,12 +194,12 @@ export function toLatex(raw: string): string {
   // Named functions
   s = s.replace(/(?<!\\)\b(sin|cos|tan|sec|csc|cot|ln|log|exp)\b/g, '\\$1');
 
-  // Constants and operators
+  // Constants and operators (trailing space prevents \pir from 2πr)
   s = s
-    .replace(/(?<!\\)\bpi\b/gi, '\\pi')
-    .replaceAll('π', '\\pi')
-    .replace(/(?<!\\)\binf(?:inity)?\b/gi, '\\infty')
-    .replaceAll('∞', '\\infty')
+    .replace(/(?<!\\)\bpi\b/gi, '\\pi ')
+    .replaceAll('π', '\\pi ')
+    .replace(/(?<!\\)\binf(?:inity)?\b/gi, '\\infty ')
+    .replaceAll('∞', '\\infty ')
     .replaceAll('→', ' \\to ')
     .replaceAll('·', ' \\cdot ')
     .replaceAll('*', ' \\cdot ')
@@ -269,6 +279,16 @@ export function latexToSpokenText(rawOrLatex: string): string {
   // Subscripts
   s = s.replace(/_\{([^}]+)\}/g, ' sub $1');
   s = s.replace(/_([a-zA-Z0-9])/g, ' sub $1');
+
+  // Text blocks & evaluation delimiters
+  s = s.replace(/\\text\{([^{}]*)\}/g, '$1');
+  s = s.replace(/\\left\./g, '');
+  s = s.replace(/\\right\|/g, ' evaluated at ');
+  s = s.replace(/\\big\|/g, ' evaluated at ');
+  s = s.replace(/\\quad/g, ', ');
+
+  // Standalone limit command without subscript
+  s = s.replace(/\\lim\b/g, 'the limit of');
 
   // Named functions & symbols
   s = s

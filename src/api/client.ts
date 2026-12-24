@@ -661,6 +661,7 @@ export interface PdfSubmissionSummary {
   originalFilename: string;
   sizeBytes: number;
   studentNote: string;
+  ocrText?: string;
   createdAt: string;
   messageCount: number;
   latestMessage: SubmissionMessage | null;
@@ -683,7 +684,13 @@ export const apiUploadPdfSubmission = (payload: {
   files?: Array<{ filename: string; dataBase64: string }>;
   studentNote?: string;
 }) =>
-  apiFetch<{ submission: PdfSubmissionSummary; appended?: boolean; convertedJpgCount?: number }>('/api/submissions/pdf', {
+  apiFetch<{
+    submission: PdfSubmissionSummary;
+    appended?: boolean;
+    convertedJpgCount?: number;
+    rotatedPagesCount?: number;
+    ocrTextLength?: number;
+  }>('/api/submissions/pdf', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -800,6 +807,12 @@ export const apiPostSubmissionMessage = (submissionId: string, body: string) =>
   apiFetch<{ message: SubmissionMessage }>(
     `/api/submissions/${encodeURIComponent(submissionId)}/messages`,
     { method: 'POST', body: JSON.stringify({ body }) }
+  );
+
+export const apiRotateSubmission = (submissionId: string, degrees: 90 | 180 | 270 = 90) =>
+  apiFetch<{ ok: boolean; sizeBytes: number; rotatedDegrees: number }>(
+    `/api/submissions/${encodeURIComponent(submissionId)}/rotate`,
+    { method: 'POST', body: JSON.stringify({ degrees }) }
   );
 
 export const apiDeleteSubmission = (submissionId: string) =>

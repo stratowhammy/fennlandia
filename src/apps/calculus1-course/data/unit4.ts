@@ -40,7 +40,7 @@ export const UNIT4_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'Whenever the y-axis shows a rate (miles/hour, gallons/minute) and the x-axis shows time, the geometric area under the graph equals the total quantity accumulated.',
     conceptBreakdown: [
-      { heading: 'Unit Multiplication', explanation: '(gallons/min) × (min) = gallons.', keyFormula: 'Total = Area under rate curve' },
+      { heading: 'Unit Multiplication', explanation: '(gallons/min) × (min) = gallons.', keyFormula: '\\text{Total} = \\text{Area under rate curve}' },
       { heading: 'Rectangles & Triangles', explanation: 'For constant or straight-line rates, compute exact totals with simple geometry.' },
       { heading: 'Negative Rates', explanation: 'A region below the axis represents draining, spending, or moving backward.' },
     ],
@@ -365,7 +365,7 @@ export const UNIT4_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'A definite integral computes area ABOVE the x-axis minus area BELOW the x-axis. When a question asks for total geometric area, split at the zeros and flip negative pieces positive.',
     conceptBreakdown: [
-      { heading: 'Net Signed Area', explanation: 'Simply compute ∫ₐᵇ f(x) dx directly.', keyFormula: 'Net = Area_above − Area_below' },
+      { heading: 'Net Signed Area', explanation: 'Simply compute ∫ₐᵇ f(x) dx directly.', keyFormula: '\\text{Net} = \\text{Area}_{\\text{above}} - \\text{Area}_{\\text{below}}' },
       { heading: 'Total Area', explanation: 'Integrate |f(x)| by splitting wherever f(x) crosses 0.', keyFormula: 'Total = ∫ₐᵇ |f(x)| dx' },
       { heading: 'Symmetry Shortcut', explanation: 'Odd functions on [−a, a] cancel out completely to 0.' },
     ],

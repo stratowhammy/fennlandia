@@ -242,7 +242,7 @@ export const UNIT1_CHAPTERS: readonly CalculusChapter[] = [
     conceptBreakdown: [
       { heading: 'Left-Hand Limit (a⁻)', explanation: 'Use the formula branch defined for x < a, testing numbers slightly smaller than a.' },
       { heading: 'Right-Hand Limit (a⁺)', explanation: 'Use the formula branch defined for x > a, testing numbers slightly larger than a.' },
-      { heading: 'Existence Test', explanation: 'The two-sided limit exists if and only if both one-sided limits are equal finite numbers.', keyFormula: 'L⁻ = L⁺ ⇔ two-sided limit exists' },
+      { heading: 'Existence Test', explanation: 'The two-sided limit exists if and only if both one-sided limits are equal finite numbers.', keyFormula: 'L^{-} = L^{+} \\Leftrightarrow \\text{two-sided limit exists}' },
     ],
     workedExample: {
       prompt: 'Let f(x) = x + 2 for x < 1 and f(x) = 5 − x for x ≥ 1. Find lim (x→1) f(x).',
@@ -266,7 +266,7 @@ export const UNIT1_CHAPTERS: readonly CalculusChapter[] = [
       'When plugging in yields a non-zero number divided by zero, the curve rockets up toward +∞ or plunges toward −∞ along a vertical asymptote. Sign-test a number just left or right of the asymptote to pick the exact sign.',
     conceptBreakdown: [
       { heading: 'Spotting a Vertical Asymptote', explanation: 'After canceling any common factors, remaining zeros of the denominator give vertical asymptotes.' },
-      { heading: 'Sign Analysis', explanation: 'Test x = a − 0.01 or a + 0.01 to see whether top/bottom is positive or negative.', keyFormula: 'non-zero / 0⁺ → ±∞' },
+      { heading: 'Sign Analysis', explanation: 'Test x = a − 0.01 or a + 0.01 to see whether top/bottom is positive or negative.', keyFormula: '\\frac{\\text{non-zero}}{0^{+}} \\to \\pm\\infty' },
       { heading: 'Matching Signs Matter', explanation: 'If left shoots to −∞ and right shoots to +∞, the two-sided limit is DNE.' },
     ],
     workedExample: {

@@ -215,7 +215,7 @@ export const UNIT5_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'When the spin axis is shifted to y = k (or x = k), the radius is simply the positive distance from the axis to the curve—Top minus Bottom (or Right minus Left).',
     conceptBreakdown: [
-      { heading: 'Above vs Below', explanation: 'Curve above y = k → R = f(x) − k. Curve below y = k → R = k − f(x).', keyFormula: 'R = |curve − axis|' },
+      { heading: 'Above vs Below', explanation: 'Curve above y = k → R = f(x) − k. Curve below y = k → R = k − f(x).', keyFormula: 'R = |\\text{curve} - \\text{axis}|' },
       { heading: 'Always Positive Radius', explanation: 'Double-check R > 0 on your interval before squaring.' },
       { heading: 'Shifted Vertical Axis', explanation: 'For x = k, use dy and R = |curve(y) − k|.' },
     ],

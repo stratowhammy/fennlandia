@@ -40,8 +40,8 @@ export const UNIT3_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'A function climbs wherever its derivative is positive and falls wherever its derivative is negative. Build a quick sign chart for f′(x) to map out every rising and falling interval.',
     conceptBreakdown: [
-      { heading: 'Increasing Test', explanation: 'f rises as you read left to right wherever f′(x) > 0.', keyFormula: "f'(x) > 0 ⇒ f increasing" },
-      { heading: 'Decreasing Test', explanation: 'f falls as you read left to right wherever f′(x) < 0.', keyFormula: "f'(x) < 0 ⇒ f decreasing" },
+      { heading: 'Increasing Test', explanation: 'f rises as you read left to right wherever f′(x) > 0.', keyFormula: "f'(x) > 0 \\Rightarrow f \\text{ is increasing}" },
+      { heading: 'Decreasing Test', explanation: 'f falls as you read left to right wherever f′(x) < 0.', keyFormula: "f'(x) < 0 \\Rightarrow f \\text{ is decreasing}" },
       { heading: 'Sign Chart Workflow', explanation: 'Mark zeros and undefined points of f′, then test one x-value in each gap.' },
     ],
     workedExample: {
@@ -65,7 +65,7 @@ export const UNIT3_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'Critical points are the candidate locations where peaks, valleys, or flat spots can occur. They sit inside the domain of f wherever f′(x) = 0 or f′(x) does not exist.',
     conceptBreakdown: [
-      { heading: 'Two Sources', explanation: 'Solve f′(x) = 0 AND check where f′(x) is undefined.', keyFormula: "f'(c) = 0 or DNE (with c in domain of f)" },
+      { heading: 'Two Sources', explanation: 'Solve f′(x) = 0 AND check where f′(x) is undefined.', keyFormula: "f'(c) = 0 \\text{ or DNE (with } c \\text{ in domain of } f\\text{)}" },
       { heading: 'Domain Check', explanation: 'A vertical asymptote is NOT a critical point because c is outside the domain of f.' },
       { heading: 'Candidates, Not Guarantees', explanation: 'Some critical points (like x³ at 0) flatten briefly without creating a max or min.' },
     ],
@@ -90,8 +90,8 @@ export const UNIT3_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'Check how the sign of f′ changes as you cross a critical point c. Rising-to-falling signals a local maximum; falling-to-rising signals a local minimum; no sign change means neither.',
     conceptBreakdown: [
-      { heading: 'Local Maximum', explanation: 'f′ switches from positive (+) to negative (−) at c.', keyFormula: '+ → −  ⇒ local max' },
-      { heading: 'Local Minimum', explanation: 'f′ switches from negative (−) to positive (+) at c.', keyFormula: '− → +  ⇒ local min' },
+      { heading: 'Local Maximum', explanation: 'f′ switches from positive (+) to negative (−) at c.', keyFormula: '+ \\to - \\Rightarrow \\text{local max}' },
+      { heading: 'Local Minimum', explanation: 'f′ switches from negative (−) to positive (+) at c.', keyFormula: '- \\to + \\Rightarrow \\text{local min}' },
       { heading: 'Neither', explanation: '+ → + or − → − means the curve keeps moving the same direction.' },
     ],
     workedExample: {
@@ -115,8 +115,8 @@ export const UNIT3_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'Concavity describes how a curve bends. Concave up holds water like a smile (slopes increasing); concave down sheds water like a frown (slopes decreasing).',
     conceptBreakdown: [
-      { heading: 'Concave Up', explanation: 'Tangent lines sit underneath the curve; f′ is rising.', keyFormula: "f''(x) > 0 ⇒ concave up" },
-      { heading: 'Concave Down', explanation: 'Tangent lines sit above the curve; f′ is falling.', keyFormula: "f''(x) < 0 ⇒ concave down" },
+      { heading: 'Concave Up', explanation: 'Tangent lines sit underneath the curve; f′ is rising.', keyFormula: "f''(x) > 0 \\Rightarrow \\text{concave up}" },
+      { heading: 'Concave Down', explanation: 'Tangent lines sit above the curve; f′ is falling.', keyFormula: "f''(x) < 0 \\Rightarrow \\text{concave down}" },
       { heading: 'Inflection Point', explanation: 'A point on the curve where concavity flips from up to down or down to up.' },
     ],
     workedExample: {
@@ -165,8 +165,8 @@ export const UNIT3_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'At a flat spot where f′(c) = 0, plugging c into f″(c) instantly classifies it without a sign chart: concave up means bottom of a bowl (local min); concave down means top of a hill (local max).',
     conceptBreakdown: [
-      { heading: 'Local Minimum Check', explanation: 'Flat tangent sitting inside a smiling curve.', keyFormula: "f'(c)=0 and f''(c)>0 ⇒ local min" },
-      { heading: 'Local Maximum Check', explanation: 'Flat tangent sitting atop a frowning curve.', keyFormula: "f'(c)=0 and f''(c)<0 ⇒ local max" },
+      { heading: 'Local Minimum Check', explanation: 'Flat tangent sitting inside a smiling curve.', keyFormula: "f'(c) = 0 \\text{ and } f''(c) > 0 \\Rightarrow \\text{local min}" },
+      { heading: 'Local Maximum Check', explanation: 'Flat tangent sitting atop a frowning curve.', keyFormula: "f'(c) = 0 \\text{ and } f''(c) < 0 \\Rightarrow \\text{local max}" },
       { heading: 'Inconclusive Case', explanation: 'If f″(c) = 0, the test fails—fall back to the First Derivative Test.' },
     ],
     workedExample: {
@@ -340,7 +340,7 @@ export const UNIT3_CHAPTERS: readonly CalculusChapter[] = [
     plainSummary:
       'When a limit produces 0/0 or ∞/∞, L’Hopital’s Rule lets you differentiate top and bottom separately and retake the limit. Keep checking the form before every single application.',
     conceptBreakdown: [
-      { heading: 'Allowed Forms Only', explanation: 'Only 0/0 or ±∞/±∞ qualify—never apply L’Hopital to a finite fraction.', keyFormula: "lim f/g = lim f'/g'  (for 0/0 or ∞/∞)" },
+      { heading: 'Allowed Forms Only', explanation: 'Only 0/0 or ±∞/±∞ qualify—never apply L’Hopital to a finite fraction.', keyFormula: "\\lim \\frac{f}{g} = \\lim \\frac{f'}{g'} \\quad (\\text{for } \\frac{0}{0} \\text{ or } \\frac{\\infty}{\\infty})" },
       { heading: 'Separate Derivatives', explanation: 'Differentiate numerator and denominator independently—do NOT use the Quotient Rule.' },
       { heading: 'Repeat If Needed', explanation: 'If the new fraction is still 0/0 or ∞/∞, apply the rule one more time.' },
     ],
