@@ -2,11 +2,18 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { DbClient } from './dbAdapter';
 import type { AppId, CurrencyCode } from './db';
 
+export const NATIONAL_RESERVE_BANK_ID = 'bank-national-reserve';
+export const NATIONAL_RESERVE_BANK_CODE = 'NRB';
+export const NATIONAL_RESERVE_BANK_NAME = 'National Reserve Bank';
+
 export const METAL_CURRENCIES = ['BRONZE', 'SILVER', 'GOLD'] as const;
 export type MetalCurrency = (typeof METAL_CURRENCIES)[number];
 
 export const MARKET_CURRENCIES = ['DELTA', 'ELM', 'OHM', 'PRV'] as const;
 export type MarketCurrency = (typeof MARKET_CURRENCIES)[number];
+
+export const GAME_CURRENCIES = ['DELTA', 'BRONZE', 'SILVER', 'GOLD', 'ELM', 'OHM', 'PRV'] as const;
+export type GameCurrency = (typeof GAME_CURRENCIES)[number];
 
 export interface AppCatalogLike {
   id: AppId;
@@ -380,51 +387,77 @@ export function buildBankingAndSimDDL(dialect: 'sqlite' | 'postgres'): string {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS sim_open_orders (
+      id TEXT PRIMARY KEY,
+      numeric_order_id INTEGER NOT NULL,
+      symbol TEXT NOT NULL,
+      owner_account TEXT NOT NULL,
+      side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+      price ${num} NOT NULL,
+      quantity ${num} NOT NULL,
+      filled_quantity ${num} NOT NULL DEFAULT 0,
+      remaining ${num} NOT NULL,
+      reserved_delta ${num} NOT NULL DEFAULT 0,
+      reserved_asset ${num} NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_bills_current_bank_metal ON bills (current_bank_id, metal, status);
     CREATE INDEX IF NOT EXISTS idx_bills_public_serial ON bills (public_serial);
     CREATE INDEX IF NOT EXISTS idx_bills_qr_serial ON bills (qr_serial);
     CREATE INDEX IF NOT EXISTS idx_bank_accounts_user ON bank_accounts (account_number);
     CREATE INDEX IF NOT EXISTS idx_sim_candles_sym_tick ON sim_price_candles (symbol, tick_index);
+    CREATE INDEX IF NOT EXISTS idx_sim_open_orders_sym_status ON sim_open_orders (symbol, status);
   `;
 }
 
 export function seedBankingAndSimSync(
   db: DatabaseSync,
-  appCatalog: ReadonlyArray<AppCatalogLike>,
-  allAppCurrencyCodes: readonly string[]
+  _appCatalog: ReadonlyArray<AppCatalogLike>,
+  _allAppCurrencyCodes: readonly string[]
 ): void {
   const now = new Date().toISOString();
 
-  const insertBank = db.prepare(`
+  // Single bank: National Reserve Bank (NRB)
+  db.prepare(`
     INSERT INTO banks (id, name, short_code, app_id, native_currency, is_national, status, reserve_multiplier, allow_cross_bank_bill_deposits, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 1, 'ACTIVE', 5.0, 0, ?, ?)
+    VALUES (?, ?, ?, NULL, 'DELTA', 1, 'ACTIVE', 5.0, 1, ?, ?)
     ON CONFLICT (id) DO NOTHING
-  `);
+  `).run(NATIONAL_RESERVE_BANK_ID, NATIONAL_RESERVE_BANK_NAME, NATIONAL_RESERVE_BANK_CODE, now, now);
+
   const insertCurrency = db.prepare(`
     INSERT INTO bank_enabled_currencies (bank_id, currency_code, enabled)
-    VALUES (?, ?, ?)
+    VALUES (?, ?, 1)
     ON CONFLICT (bank_id, currency_code) DO NOTHING
   `);
+  for (const gc of GAME_CURRENCIES) {
+    insertCurrency.run(NATIONAL_RESERVE_BANK_ID, gc);
+  }
   const insertVault = db.prepare(`
     INSERT INTO bank_vault_reserves (bank_id, metal, verified_coin_count, updated_at)
     VALUES (?, ?, 0, ?)
     ON CONFLICT (bank_id, metal) DO NOTHING
   `);
-
-  for (const app of appCatalog) {
-    const bankId = `bank-nat-${app.currencyCode}`;
-    const bankName = `National Bank of ${app.currencyName}`;
-    const shortCode = nationalBankShortCode(app.currencyCode);
-    insertBank.run(bankId, bankName, shortCode, app.id, app.currencyCode, now, now);
-
-    // Enable metals + DELTA + all app currencies (so users can deposit earned currencies at their chosen bank)
-    // Native currency & metals default ON; other app currencies default ON (teachers/admin can toggle each individually!)
-    for (const m of METAL_CURRENCIES) insertCurrency.run(bankId, m, 1);
-    for (const mc of MARKET_CURRENCIES) insertCurrency.run(bankId, mc, mc === 'DELTA' ? 1 : 0);
-    for (const ac of allAppCurrencyCodes) insertCurrency.run(bankId, ac, 1);
-
-    for (const m of METAL_CURRENCIES) insertVault.run(bankId, m, now);
+  for (const m of METAL_CURRENCIES) {
+    insertVault.run(NATIONAL_RESERVE_BANK_ID, m, now);
   }
+
+  // Migrate any legacy multi-bank rows cleanly into National Reserve Bank
+  const legacyBanks = db
+    .prepare("SELECT id FROM banks WHERE id <> ? AND status = 'ACTIVE'")
+    .all(NATIONAL_RESERVE_BANK_ID) as Array<{ id: string }>;
+  for (const lb of legacyBanks) {
+    db.prepare('UPDATE bills SET current_bank_id = ? WHERE current_bank_id = ?').run(NATIONAL_RESERVE_BANK_ID, lb.id);
+    db.prepare('UPDATE users SET primary_bank_id = ? WHERE primary_bank_id = ?').run(NATIONAL_RESERVE_BANK_ID, lb.id);
+    db.prepare("UPDATE banks SET status = 'MERGED', merged_into_bank_id = ?, updated_at = ? WHERE id = ?").run(
+      NATIONAL_RESERVE_BANK_ID,
+      now,
+      lb.id
+    );
+  }
+  db.prepare('UPDATE users SET primary_bank_id = ? WHERE primary_bank_id IS NULL').run(NATIONAL_RESERVE_BANK_ID);
 
   db.prepare(`
     INSERT INTO sim_config (id, day_number, tick_index, paused, traffic_cycle_minutes, sentiment_s, sentiment_eps, sentiment_phi1, sentiment_phi2, traffic_t, traffic_noise, traffic_phase, elm_merchant_burn_enabled, last_tick_at, last_settlement_day)
@@ -485,57 +518,53 @@ export function seedBankingAndSimSync(
 
 export async function seedBankingAndSimAsync(
   db: DbClient,
-  appCatalog: ReadonlyArray<AppCatalogLike>,
-  allAppCurrencyCodes: readonly string[]
+  _appCatalog: ReadonlyArray<AppCatalogLike>,
+  _allAppCurrencyCodes: readonly string[]
 ): Promise<void> {
   const now = new Date().toISOString();
 
-  for (const app of appCatalog) {
-    const bankId = `bank-nat-${app.currencyCode}`;
-    const bankName = `National Bank of ${app.currencyName}`;
-    const shortCode = nationalBankShortCode(app.currencyCode);
+  await db.run(
+    `INSERT INTO banks (id, name, short_code, app_id, native_currency, is_national, status, reserve_multiplier, allow_cross_bank_bill_deposits, created_at, updated_at)
+     VALUES (?, ?, ?, NULL, 'DELTA', 1, 'ACTIVE', 5.0, 1, ?, ?)
+     ON CONFLICT (id) DO NOTHING`,
+    NATIONAL_RESERVE_BANK_ID,
+    NATIONAL_RESERVE_BANK_NAME,
+    NATIONAL_RESERVE_BANK_CODE,
+    now,
+    now
+  );
+
+  for (const gc of GAME_CURRENCIES) {
     await db.run(
-      `INSERT INTO banks (id, name, short_code, app_id, native_currency, is_national, status, reserve_multiplier, allow_cross_bank_bill_deposits, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 1, 'ACTIVE', 5.0, 0, ?, ?)
-       ON CONFLICT (id) DO NOTHING`,
-      bankId,
-      bankName,
-      shortCode,
-      app.id,
-      app.currencyCode,
-      now,
+      `INSERT INTO bank_enabled_currencies (bank_id, currency_code, enabled) VALUES (?, ?, 1) ON CONFLICT (bank_id, currency_code) DO NOTHING`,
+      NATIONAL_RESERVE_BANK_ID,
+      gc
+    );
+  }
+  for (const m of METAL_CURRENCIES) {
+    await db.run(
+      `INSERT INTO bank_vault_reserves (bank_id, metal, verified_coin_count, updated_at) VALUES (?, ?, 0, ?) ON CONFLICT (bank_id, metal) DO NOTHING`,
+      NATIONAL_RESERVE_BANK_ID,
+      m,
       now
     );
-
-    for (const m of METAL_CURRENCIES) {
-      await db.run(
-        `INSERT INTO bank_enabled_currencies (bank_id, currency_code, enabled) VALUES (?, ?, 1) ON CONFLICT (bank_id, currency_code) DO NOTHING`,
-        bankId,
-        m
-      );
-      await db.run(
-        `INSERT INTO bank_vault_reserves (bank_id, metal, verified_coin_count, updated_at) VALUES (?, ?, 0, ?) ON CONFLICT (bank_id, metal) DO NOTHING`,
-        bankId,
-        m,
-        now
-      );
-    }
-    for (const mc of MARKET_CURRENCIES) {
-      await db.run(
-        `INSERT INTO bank_enabled_currencies (bank_id, currency_code, enabled) VALUES (?, ?, ?) ON CONFLICT (bank_id, currency_code) DO NOTHING`,
-        bankId,
-        mc,
-        mc === 'DELTA' ? 1 : 0
-      );
-    }
-    for (const ac of allAppCurrencyCodes) {
-      await db.run(
-        `INSERT INTO bank_enabled_currencies (bank_id, currency_code, enabled) VALUES (?, ?, 1) ON CONFLICT (bank_id, currency_code) DO NOTHING`,
-        bankId,
-        ac
-      );
-    }
   }
+
+  const legacyBanks = await db.all<{ id: string }>(
+    "SELECT id FROM banks WHERE id <> ? AND status = 'ACTIVE'",
+    NATIONAL_RESERVE_BANK_ID
+  );
+  for (const lb of legacyBanks) {
+    await db.run('UPDATE bills SET current_bank_id = ? WHERE current_bank_id = ?', NATIONAL_RESERVE_BANK_ID, lb.id);
+    await db.run('UPDATE users SET primary_bank_id = ? WHERE primary_bank_id = ?', NATIONAL_RESERVE_BANK_ID, lb.id);
+    await db.run(
+      "UPDATE banks SET status = 'MERGED', merged_into_bank_id = ?, updated_at = ? WHERE id = ?",
+      NATIONAL_RESERVE_BANK_ID,
+      now,
+      lb.id
+    );
+  }
+  await db.run('UPDATE users SET primary_bank_id = ? WHERE primary_bank_id IS NULL', NATIONAL_RESERVE_BANK_ID);
 
   await db.run(
     `INSERT INTO sim_config (id, day_number, tick_index, paused, traffic_cycle_minutes, sentiment_s, sentiment_eps, sentiment_phi1, sentiment_phi2, traffic_t, traffic_noise, traffic_phase, elm_merchant_burn_enabled, last_tick_at, last_settlement_day)

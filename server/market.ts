@@ -7,7 +7,7 @@ import {
   type CurrencyCode,
 } from './db';
 import { asDbClient, type DbClient } from './dbAdapter';
-import { syncAppCurrencyDepositToPrimaryBank } from './banking';
+import { syncDeltaWithBankAndExchange } from './banking';
 
 export type EcType = 'formative' | 'summative';
 export type AuctionType = 'formative' | 'summative' | 'brown_pound';
@@ -172,12 +172,11 @@ export async function creditWallet(
   );
   if (clean > 0) {
     try {
-      await syncAppCurrencyDepositToPrimaryBank(
+      await syncDeltaWithBankAndExchange(
         db,
         accountNumber,
-        currencyCode,
         clean,
-        `Earned ${clean} ${currencyCode} (auto-deposited)`
+        `Earned Δ${clean} (${currencyCode})`
       );
     } catch {
       // Non-fatal: wallet credit already succeeded
@@ -210,6 +209,13 @@ export async function debitWallet(
     accountNumber,
     currencyCode
   );
+  if (clean > 0) {
+    try {
+      await syncDeltaWithBankAndExchange(db, accountNumber, -clean, `Spent Δ${clean}`);
+    } catch {
+      // Non-fatal
+    }
+  }
   return { ok: true, balance: round2(Math.max(0, Number(row?.balance ?? 0))) };
 }
 

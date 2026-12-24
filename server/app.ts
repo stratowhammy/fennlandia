@@ -154,7 +154,7 @@ async function sanitizeUser(db: DbClient, user: UserRow) {
     classId: user.class_id,
     className,
     teacherAccountNumber,
-    primaryBankId: (user as UserRow & { primary_bank_id?: string | null }).primary_bank_id ?? null,
+    primaryBankId: (user as UserRow & { primary_bank_id?: string | null }).primary_bank_id ?? 'bank-national-reserve',
     isBanker: (await getUserBankerAssignments(db, user.account_number)).length > 0,
     bankerBanks: await getUserBankerAssignments(db, user.account_number),
     platformPoints: user.platform_points,
@@ -947,7 +947,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     const now = new Date().toISOString();
     const txId = `pt-${crypto.randomBytes(6).toString('hex')}`;
     const currency = CURRENCY_BY_APP[appId as AppId];
-    const currencyCode: CurrencyCode = currency?.code ?? 'phi';
+    const currencyCode: CurrencyCode = currency?.code ?? 'delta';
     if (rule.points > 0) {
       await db.run(
         'UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?',
@@ -1165,13 +1165,13 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
 
     const rawCurrency = req.body?.currencyCode;
     const useWalletCurrency = typeof rawCurrency === 'string' && isValidCurrencyCode(rawCurrency);
-    let paidCurrency: CurrencyCode = 'phi';
+    let paidCurrency: CurrencyCode = 'delta';
     let paidAmount = item.cost_points;
 
     if (useWalletCurrency) {
       paidCurrency = rawCurrency as CurrencyCode;
       const rates = await getCurrencyRates(db);
-      paidAmount = convertCurrency(rates, item.cost_points, 'phi', paidCurrency);
+      paidAmount = convertCurrency(rates, item.cost_points, 'delta', paidCurrency);
       const deb = await debitWallet(db, student.account_number, paidCurrency, paidAmount);
       if (!deb.ok) {
         res.status(400).json({ error: deb.error });
@@ -1336,7 +1336,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
          VALUES (?, ?, 'store', NULL, ?, ?, ?, ?)`,
         `pt-${crypto.randomBytes(6).toString('hex')}`,
         rdm.student_account_number,
-        rdmFull?.currency_code ?? 'phi',
+        rdmFull?.currency_code ?? 'delta',
         rdmFull?.paid_amount || rdm.cost_points,
         `Refunded: ${rdm.item_title}`,
         now
@@ -1424,12 +1424,12 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
 
     if (ecType === 'brown_pound') {
       const allCurrencies = req.body?.allCurrencies === true;
-      const requestedCurrency = String(req.body?.currencyCode ?? 'phi');
+      const requestedCurrency = String(req.body?.currencyCode ?? 'delta');
       const targetCurrencies: CurrencyCode[] = allCurrencies
         ? [...ALL_CURRENCY_CODES]
         : isValidCurrencyCode(requestedCurrency)
           ? [requestedCurrency]
-          : ['phi'];
+          : ['delta'];
 
       const rates = await getCurrencyRates(db);
       const created: unknown[] = [];
@@ -1611,7 +1611,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
 
   app.post('/api/market/allotments/:id/buy', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
     const qty = Number(req.body?.quantity);
-    const currencyCode = String(req.body?.currencyCode ?? 'phi');
+    const currencyCode = String(req.body?.currencyCode ?? 'delta');
     if (!isValidCurrencyCode(currencyCode)) {
       res.status(400).json({ error: 'Invalid currency selected.' });
       return;
@@ -1636,7 +1636,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
   app.post('/api/market/ec/sell', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
     const ecType: EcType = req.body?.ecType === 'summative' ? 'summative' : 'formative';
     const quantity = Number(req.body?.quantity);
-    const receiveCurrency = String(req.body?.receiveCurrency ?? 'phi');
+    const receiveCurrency = String(req.body?.receiveCurrency ?? 'delta');
     if (!isValidCurrencyCode(receiveCurrency)) {
       res.status(400).json({ error: 'Invalid currency selected.' });
       return;
@@ -1740,7 +1740,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     const zetaAwarded = basePts + secondsRemaining;
     const now = new Date().toISOString();
 
-    await creditWallet(db, req.user!.account_number, 'zeta', zetaAwarded);
+    await creditWallet(db, req.user!.account_number, 'delta', zetaAwarded);
     await db.run(
       'UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?',
       zetaAwarded,
@@ -1748,7 +1748,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     );
     await db.run(
       `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-       VALUES (?, ?, 'set-game', 'set_solo_win', 'zeta', ?, ?, ?)`,
+       VALUES (?, ?, 'set-game', 'set_solo_win', 'delta', ?, ?, ?)`,
       `pt-${crypto.randomBytes(6).toString('hex')}`,
       req.user!.account_number,
       zetaAwarded,

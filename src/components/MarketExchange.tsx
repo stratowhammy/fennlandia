@@ -1,92 +1,285 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createChart,
+  ColorType,
+  type IChartApi,
+  type ISeriesApi,
+  type UTCTimestamp,
+} from 'lightweight-charts';
 import { ArrowLeft, ArrowRightLeft, Lock, Shield, TrendingDown, TrendingUp } from 'lucide-react';
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   apiBridgeBankMetal,
+  apiCancelExchangeOrder,
+  apiDownloadCandlesCsv,
   apiElmMerchantPay,
-  apiExecuteSimTrade,
   apiGetOrderBook,
   apiGetSimMarket,
-  apiListBanks,
+  apiPlaceExchangeOrder,
   apiStakeOhm,
   apiSubmitPrvTransfer,
   apiUnstakeOhm,
-  type BankInfo,
   type SimMarketOverview,
   type TradeableSymbol,
+  type TransparentOrderBook,
 } from '../api/bankingClient';
 import type { PlatformUser } from '../api/client';
+import './marketExchange.css';
 
 interface MarketExchangeProps {
   user: PlatformUser;
   onBack: () => void;
 }
 
-const PAIRS: TradeableSymbol[] = ['GOLD', 'SILVER', 'BRONZE', 'ELM', 'OHM', 'PRV'];
+const SECURITIES: Array<{ symbol: TradeableSymbol; name: string; category: 'Metal-Backed Bill' | 'Digital Currency'; note: string }> = [
+  { symbol: 'GOLD', name: 'Gold Coin Certificate', category: 'Metal-Backed Bill', note: '1:1 backed by physical GOLD coins • 0% trade tax' },
+  { symbol: 'SILVER', name: 'Silver Coin Certificate', category: 'Metal-Backed Bill', note: '1:1 backed by physical SILVER coins • 0% trade tax' },
+  { symbol: 'BRONZE', name: 'Bronze Coin Certificate', category: 'Metal-Backed Bill', note: '1:1 backed by physical BRONZE coins • 0% trade tax' },
+  { symbol: 'ELM', name: 'Elm Transactional', category: 'Digital Currency', note: '0.50%/day TWAB yield • 1% Δ buy tax' },
+  { symbol: 'OHM', name: 'Ohm Staking Reserve', category: 'Digital Currency', note: '0.30%/day staking • 1% OHM fee • 1% Δ buy tax' },
+  { symbol: 'PRV', name: 'Private Currency', category: 'Digital Currency', note: 'Redacted tape • 1–4% PRV fee • 1% Δ buy tax' },
+];
+
+const NATIONAL_BANK_ID = 'bank-national-reserve';
+
+function computeSMA(data: Array<{ time: UTCTimestamp; close: number }>, period: number) {
+  const out: Array<{ time: UTCTimestamp; value: number }> = [];
+  for (let i = period - 1; i < data.length; i++) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += data[j].close;
+    out.push({ time: data[i].time, value: Number((sum / period).toFixed(4)) });
+  }
+  return out;
+}
+
+function computeBB(data: Array<{ time: UTCTimestamp; close: number }>, period: number) {
+  const upper: Array<{ time: UTCTimestamp; value: number }> = [];
+  const lower: Array<{ time: UTCTimestamp; value: number }> = [];
+  for (let i = period - 1; i < data.length; i++) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += data[j].close;
+    const mean = sum / period;
+    let sq = 0;
+    for (let j = i - period + 1; j <= i; j++) sq += (data[j].close - mean) ** 2;
+    const sd = Math.sqrt(sq / period);
+    upper.push({ time: data[i].time, value: Number((mean + 2 * sd).toFixed(4)) });
+    lower.push({ time: data[i].time, value: Number(Math.max(0.01, mean - 2 * sd).toFixed(4)) });
+  }
+  return { upper, lower };
+}
 
 export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) => {
+  const [navTab, setNavTab] = useState<'markets' | 'portfolio' | 'vault'>('markets');
   const [market, setMarket] = useState<SimMarketOverview | null>(null);
-  const [banks, setBanks] = useState<BankInfo[]>([]);
   const [selected, setSelected] = useState<TradeableSymbol>('GOLD');
-  const [book, setBook] = useState<{ bids: Array<{ price: number; size: number }>; asks: Array<{ price: number; size: number }> }>({ bids: [], asks: [] });
-  const [side, setSide] = useState<'buy' | 'sell'>('buy');
-  const [qty, setQty] = useState(1);
+  const [book, setBook] = useState<TransparentOrderBook | null>(null);
+  const [search, setSearch] = useState('');
+  const [catFilter, setCatFilter] = useState<'ALL' | 'Metal-Backed Bill' | 'Digital Currency'>('ALL');
+  const [subTab, setSubTab] = useState<'tape' | 'open-orders' | 'my-trades'>('tape');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  // Bridge state
-  const [bridgeBankId, setBridgeBankId] = useState('');
+  // Order Entry Ticket state
+  const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
+  const [orderType, setOrderType] = useState<'LIMIT' | 'MARKET'>('LIMIT');
+  const [limitPrice, setLimitPrice] = useState<string>('');
+  const [qty, setQty] = useState<number>(1);
+
+  // Chart Overlay Toggles
+  const [smaOn, setSmaOn] = useState<Record<number, boolean>>({ 20: true, 50: false, 100: false, 200: false });
+  const [bbOn, setBbOn] = useState<Record<number, boolean>>({ 20: false, 50: false, 100: false, 200: false });
+
+  // Vault & Staking state
   const [bridgeAsset, setBridgeAsset] = useState('BRONZE');
   const [bridgeAmt, setBridgeAmt] = useState(1);
-
-  // PRV Private Transfer state (strictly current fee + 30m trend only — NO wave graph!)
   const [prvRecipient, setPrvRecipient] = useState('');
   const [prvAmount, setPrvAmount] = useState(1);
   const [prvMode, setPrvMode] = useState<'market' | 'custom'>('market');
   const [prvMaxFee, setPrvMaxFee] = useState(5.0);
   const [prvConfirmModal, setPrvConfirmModal] = useState<{ minMinutes: number; maxMinutes: number } | null>(null);
-
-  // OHM & ELM state
   const [ohmAmt, setOhmAmt] = useState(1);
   const [elmAmt, setElmAmt] = useState(5);
   const [elmItem, setElmItem] = useState('Classroom Reward');
+
+  // Lightweight-charts refs
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const overlaySeriesRef = useRef<Array<ISeriesApi<'Line'>>>([]);
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
     setTimeout(() => setNotice(null), 5000);
   };
 
-  const load = async () => {
-    const [m, b] = await Promise.all([apiGetSimMarket(), apiListBanks()]);
+  const loadMarket = async () => {
+    const [m, b] = await Promise.all([apiGetSimMarket(), apiGetOrderBook(selected)]);
     setMarket(m);
-    setBanks(b.banks.filter((x) => x.status === 'ACTIVE'));
-    if (!bridgeBankId && b.banks.length > 0) {
-      setBridgeBankId(user.primaryBankId || b.banks[0].id);
+    setBook(b);
+    const active = m.assets.find((a) => a.symbol === selected);
+    if (active && !limitPrice) {
+      setLimitPrice(Number(active.current_price).toFixed(2));
     }
   };
 
   useEffect(() => {
-    load().catch((err) => flash('err', err.message));
+    loadMarket().catch((err) => flash('err', err.message));
   }, []);
 
   useEffect(() => {
-    apiGetOrderBook(selected).then(setBook).catch(() => {});
+    apiGetOrderBook(selected)
+      .then((b) => {
+        setBook(b);
+        setLimitPrice(Number(b.currentPrice).toFixed(2));
+      })
+      .catch(() => {});
   }, [selected, market?.tickIndex]);
 
   const activeAsset = market?.assets.find((a) => a.symbol === selected);
-  const series = (market?.candles ?? []).filter((c) => c.symbol === selected);
-  const isMetal = activeAsset?.asset_class === 'metal';
-  const entryTaxNote = !isMetal && side === 'buy' ? '1.0% DELTA entry tax' : '0% platform tax';
+  const activeMeta = SECURITIES.find((s) => s.symbol === selected)!;
+  const activeCandles = useMemo(
+    () => (market?.candles ?? []).filter((c) => c.symbol === selected),
+    [market?.candles, selected]
+  );
 
-  const handleTrade = async () => {
+  // Build / update TradingView Lightweight Charts Candlestick chart
+  useEffect(() => {
+    if (navTab !== 'markets' || !chartContainerRef.current) return;
+    const container = chartContainerRef.current;
+
+    if (!chartRef.current) {
+      const chart = createChart(container, {
+        width: container.clientWidth || 640,
+        height: 310,
+        layout: {
+          background: { type: ColorType.Solid, color: '#131722' },
+          textColor: '#8b95ad',
+        },
+        grid: {
+          vertLines: { color: '#1e2536' },
+          horzLines: { color: '#1e2536' },
+        },
+        crosshair: { mode: 0 },
+        rightPriceScale: { borderColor: '#242b3d' },
+        timeScale: { borderColor: '#242b3d', timeVisible: true },
+      });
+      const candleSeries = chart.addCandlestickSeries({
+        upColor: '#16c784',
+        downColor: '#ea3943',
+        borderVisible: false,
+        wickUpColor: '#16c784',
+        wickDownColor: '#ea3943',
+      });
+      chartRef.current = chart;
+      candleSeriesRef.current = candleSeries;
+
+      const onResize = () => {
+        if (chartRef.current && container) {
+          chartRef.current.applyOptions({ width: container.clientWidth || 640 });
+        }
+      };
+      window.addEventListener('resize', onResize);
+      return () => {
+        window.removeEventListener('resize', onResize);
+        chart.remove();
+        chartRef.current = null;
+        candleSeriesRef.current = null;
+        overlaySeriesRef.current = [];
+      };
+    }
+    return undefined;
+  }, [navTab]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const cSeries = candleSeriesRef.current;
+    if (!chart || !cSeries || activeCandles.length === 0) return;
+
+    const baseEpoch = Math.floor(Date.now() / 1000) - activeCandles.length * 900;
+    const mapped = activeCandles.map((c, idx) => ({
+      time: (baseEpoch + idx * 900) as UTCTimestamp,
+      open: Number(c.open_price),
+      high: Number(c.high_price),
+      low: Number(c.low_price),
+      close: Number(c.close_price),
+    }));
+    cSeries.setData(mapped);
+
+    // Clear old overlays
+    for (const s of overlaySeriesRef.current) {
+      try { chart.removeSeries(s); } catch { /* ignore */ }
+    }
+    overlaySeriesRef.current = [];
+
+    const smaColors: Record<number, string> = { 20: '#38bdf8', 50: '#f59e0b', 100: '#c084fc', 200: '#f472b6' };
+    for (const p of [20, 50, 100, 200]) {
+      if (smaOn[p] && mapped.length >= p) {
+        const line = chart.addLineSeries({ color: smaColors[p], lineWidth: 1, priceLineVisible: false });
+        line.setData(computeSMA(mapped, p));
+        overlaySeriesRef.current.push(line);
+      }
+      if (bbOn[p] && mapped.length >= p) {
+        const bb = computeBB(mapped, p);
+        const upLine = chart.addLineSeries({ color: 'rgba(148,163,184,0.55)', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
+        const loLine = chart.addLineSeries({ color: 'rgba(148,163,184,0.55)', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
+        upLine.setData(bb.upper);
+        loLine.setData(bb.lower);
+        overlaySeriesRef.current.push(upLine, loLine);
+      }
+    }
+    chart.timeScale().fitContent();
+  }, [activeCandles, smaOn, bbOn, navTab]);
+
+  const navValue = useMemo(() => {
+    if (!market) return 0;
+    let total = market.balances.DELTA?.balance ?? 0;
+    total += market.balances.DELTA?.escrowedBalance ?? 0;
+    for (const s of SECURITIES) {
+      const a = market.assets.find((x) => x.symbol === s.symbol);
+      const b = market.balances[s.symbol];
+      const units = (b?.balance ?? 0) + (b?.stakedBalance ?? 0) + (b?.escrowedBalance ?? 0);
+      total += units * Number(a?.current_price ?? 0);
+    }
+    return total;
+  }, [market]);
+
+  const filteredSecurities = SECURITIES.filter((s) => {
+    if (catFilter !== 'ALL' && s.category !== catFilter) return false;
+    const q = search.trim().toLowerCase();
+    if (q && !s.symbol.toLowerCase().includes(q) && !s.name.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const midPrice = Number(activeAsset?.current_price ?? 0);
+  const priceForEst = orderType === 'LIMIT' ? Number(limitPrice) || midPrice : midPrice;
+  const estGross = priceForEst * qty;
+  const isMetal = activeMeta.category === 'Metal-Backed Bill';
+  const estTax = !isMetal && side === 'BUY' ? estGross * 0.01 : 0;
+
+  const high24 = activeCandles.length ? Math.max(...activeCandles.map((c) => Number(c.high_price))) : midPrice;
+  const low24 = activeCandles.length ? Math.min(...activeCandles.map((c) => Number(c.low_price))) : midPrice;
+  const chgPct = activeAsset && activeAsset.prev_price > 0
+    ? ((activeAsset.current_price - activeAsset.prev_price) / activeAsset.prev_price) * 100
+    : 0;
+
+  const handleSubmitOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
     try {
-      const r = await apiExecuteSimTrade(selected, side, qty);
+      const res = await apiPlaceExchangeOrder({
+        symbol: selected,
+        side,
+        type: orderType,
+        price: orderType === 'LIMIT' ? Number(limitPrice) : undefined,
+        quantity: qty,
+        enforceBand: true,
+      });
       flash(
         'ok',
-        `${side.toUpperCase()} ${qty} ${selected} @ Δ${r.unitPriceDelta.toFixed(2)} (tax: Δ${r.entryTaxDelta.toFixed(2)}, protocol fee: ${r.protocolFeeAmount.toFixed(4)} ${selected})`
+        res.filledQuantity > 0
+          ? `${side} filled ${res.filledQuantity} ${selected} @ Δ${res.lastPrice.toFixed(2)} (tax: Δ${res.entryTaxDelta.toFixed(2)}, fee: ${res.protocolFeeAmount.toFixed(4)} ${selected}).`
+          : `Limit ${side} order #${res.order.orderId} resting on book @ Δ${res.order.price.toFixed(2)}.`
       );
-      await load();
+      await loadMarket();
     } catch (err) {
-      flash('err', err instanceof Error ? err.message : 'Trade failed.');
+      flash('err', err instanceof Error ? err.message : 'Order rejected.');
     }
   };
 
@@ -107,201 +300,577 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
       flash(
         'ok',
         r.status === 'SETTLED'
-          ? `PRV transfer completed! Fee paid: ${r.feePaid} PRV (${r.liveFeePct}%).`
+          ? `PRV transfer settled! Fee: ${r.feePaid} PRV (${r.liveFeePct}%).`
           : `PRV transfer queued (estimated ${r.minMinutes}–${r.maxMinutes} minutes).`
       );
-      await load();
+      await loadMarket();
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'PRV transfer failed.');
     }
   };
 
+  const maxAskSize = Math.max(0.01, ...(book?.asks ?? []).map((r) => r.remaining));
+  const maxBidSize = Math.max(0.01, ...(book?.bids ?? []).map((r) => r.remaining));
+  const spreadPct =
+    book && book.bestBid > 0 && book.bestAsk > 0
+      ? (((book.bestAsk - book.bestBid) / book.currentPrice) * 100).toFixed(2)
+      : '—';
+
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-slate-900">
-      <header className="bg-slate-900 text-white px-4 py-3 border-b border-slate-800">
-        <div className="max-w-[1320px] mx-auto flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={onBack} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer">
-              <ArrowLeft className="w-3.5 h-3.5" /> Back
-            </button>
-            <span className="font-bold text-sm">Fennlandia Market Simulator (Delta Δ Exchange)</span>
+    <div className="fenn-exchange-root">
+      {/* Top Persistent Header & 6-Security Benchmark Bar */}
+      <header className="topbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button type="button" onClick={onBack} className="btn-ghost" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <ArrowLeft className="w-3.5 h-3.5" /> Hub
+          </button>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 14 }}>Fennlandia Exchange</div>
+            <div className="small muted">Quoted &amp; Settled in Delta (Δ)</div>
           </div>
-          {market && (
-            <div className="flex items-center gap-2 text-xs font-mono">
-              <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300">Day {market.dayNumber} / 140</span>
-              <span className="px-2 py-0.5 rounded bg-slate-800 text-emerald-300">
-                Δ{(market.balances.DELTA?.balance ?? 0).toFixed(2)}
-              </span>
-            </div>
-          )}
         </div>
-      </header>
 
-      <main className="max-w-[1320px] mx-auto p-4 md:p-6 space-y-5">
-        {notice && (
-          <div className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${notice.kind === 'ok' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>
-            {notice.text}
-          </div>
-        )}
-
-        {/* Spot Pair Selector */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-          {PAIRS.map((sym) => {
-            const a = market?.assets.find((x) => x.symbol === sym);
-            const chg = a && a.prev_price > 0 ? ((a.current_price - a.prev_price) / a.prev_price) * 100 : 0;
+        <div className="topbar-benchmarks">
+          {SECURITIES.map((s) => {
+            const a = market?.assets.find((x) => x.symbol === s.symbol);
             return (
               <button
-                key={sym}
+                key={s.symbol}
                 type="button"
-                onClick={() => setSelected(sym)}
-                className={`rounded-xl border p-3 text-left cursor-pointer transition ${
-                  selected === sym ? 'border-indigo-600 bg-indigo-50/60 shadow-xs' : 'border-slate-200 bg-white hover:border-slate-300'
-                }`}
+                onClick={() => { setSelected(s.symbol); setNavTab('markets'); }}
+                className={`bench-pill ${selected === s.symbol ? 'active' : ''}`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-xs">{sym}/Δ</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                    {a?.asset_class === 'metal' ? 'Metal' : 'Digital'}
-                  </span>
-                </div>
-                <div className="font-mono font-bold text-sm mt-1">Δ{Number(a?.current_price ?? 0).toFixed(2)}</div>
-                <div className={`text-[10px] font-mono ${chg >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                  {chg >= 0 ? '+' : ''}{chg.toFixed(2)}%
-                </div>
+                <span className="bench-sym">{s.symbol}</span>
+                <span className="mono">Δ{Number(a?.current_price ?? 0).toFixed(2)}</span>
               </button>
             );
           })}
         </div>
 
-        {/* Chart + Trade Ticket + Order Book */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-extrabold">{selected} / DELTA Price History</h2>
-              <span className="text-xs font-mono text-slate-500">
-                Your balance: {(market?.balances[selected]?.balance ?? 0).toFixed(2)} {selected}
-              </span>
-            </div>
-            <div className="h-60 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={series}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="tick_index" tick={{ fontSize: 10 }} />
-                  <YAxis domain={['auto', 'auto']} tick={{ fontSize: 10 }} />
-                  <Tooltip />
-                  <Line type="monotone" dataKey="close_price" stroke="#4f46e5" strokeWidth={2} dot={false} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div className="session-pill">
+            <span className="session-dot" />
+            <span>Day {market?.dayNumber ?? 1}/140 · Live</span>
           </div>
+          <span className="mono small muted">#{user.accountNumber}</span>
+          <div style={{ padding: '4px 10px', borderRadius: 6, background: '#131722', border: '1px solid #242b3d', fontSize: 12 }}>
+            <span className="muted">NAV: </span>
+            <strong className="mono up">Δ{navValue.toFixed(2)}</strong>
+          </div>
+        </div>
+      </header>
 
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <h3 className="text-sm font-extrabold">Trade {selected}/Δ</h3>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button type="button" onClick={() => setSide('buy')} className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer ${side === 'buy' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'}`}>Buy</button>
-              <button type="button" onClick={() => setSide('sell')} className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer ${side === 'sell' ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-700'}`}>Sell</button>
-            </div>
-            <label className="block text-xs font-semibold space-y-1">
-              <span>Quantity ({selected})</span>
-              <input type="number" min={0.1} step="0.5" value={qty} onChange={(e) => setQty(Math.max(0.1, Number(e.target.value)))} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono" />
-            </label>
-            <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-[11px] space-y-1">
-              <div className="flex justify-between"><span>Est. Gross</span><strong>Δ{((activeAsset?.current_price ?? 0) * qty).toFixed(2)}</strong></div>
-              <div className="flex justify-between"><span>Tax Rule</span><strong>{entryTaxNote}</strong></div>
-            </div>
-            <button type="button" onClick={handleTrade} className={`w-full py-2 rounded-lg text-white text-xs font-bold cursor-pointer ${side === 'buy' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-rose-600 hover:bg-rose-500'}`}>
-              {side === 'buy' ? `Buy ${qty} ${selected}` : `Sell ${qty} ${selected}`}
-            </button>
-            <div className="pt-2 border-t border-slate-200 grid grid-cols-2 gap-2 text-[10px] font-mono">
-              <div>
-                <div className="font-bold text-emerald-700 mb-1">Bids</div>
-                {book.bids.slice(0, 4).map((b, i) => <div key={i} className="flex justify-between"><span>Δ{b.price.toFixed(2)}</span><span>{b.size}</span></div>)}
+      {/* Primary Nav — strictly Markets, Portfolio, Vault & Staking (NO News, Stocks, ETFs, or Bonds) */}
+      <nav className="main-nav">
+        <button type="button" className={`nav-tab ${navTab === 'markets' ? 'active' : ''}`} onClick={() => setNavTab('markets')}>
+          Markets (6)
+        </button>
+        <button type="button" className={`nav-tab ${navTab === 'portfolio' ? 'active' : ''}`} onClick={() => setNavTab('portfolio')}>
+          Portfolio
+        </button>
+        <button type="button" className={`nav-tab ${navTab === 'vault' ? 'active' : ''}`} onClick={() => setNavTab('vault')}>
+          Vault &amp; Staking
+        </button>
+      </nav>
+
+      <main className="workspace">
+        {notice && (
+          <div
+            style={{
+              marginBottom: 10,
+              padding: '8px 12px',
+              borderRadius: 8,
+              border: `1px solid ${notice.kind === 'ok' ? 'rgba(22,199,132,0.45)' : 'rgba(234,57,67,0.45)'}`,
+              background: notice.kind === 'ok' ? 'rgba(22,199,132,0.12)' : 'rgba(234,57,67,0.12)',
+              color: notice.kind === 'ok' ? '#6ee7b7' : '#fda4af',
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            {notice.text}
+          </div>
+        )}
+
+        {/* MARKETS VIEW — 0xExchange 3-Column Trading Terminal */}
+        {navTab === 'markets' && (
+          <div className="trade-grid">
+            {/* Left Watchlist (6 Securities) */}
+            <aside className="panel watchlist-panel">
+              <div className="panel-header">
+                <h3>Listed Securities (6)</h3>
+                <span className="small muted">Quoted in Δ</span>
+              </div>
+              <div className="watchlist-filters">
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search metal or currency..."
+                />
+                <select value={catFilter} onChange={(e) => setCatFilter(e.target.value as typeof catFilter)}>
+                  <option value="ALL">All Securities (6)</option>
+                  <option value="Metal-Backed Bill">Metal-Backed Bills (3)</option>
+                  <option value="Digital Currency">Digital Currencies (3)</option>
+                </select>
               </div>
               <div>
-                <div className="font-bold text-rose-700 mb-1">Asks</div>
-                {book.asks.slice(0, 4).map((a, i) => <div key={i} className="flex justify-between"><span>Δ{a.price.toFixed(2)}</span><span>{a.size}</span></div>)}
+                {filteredSecurities.map((s) => {
+                  const a = market?.assets.find((x) => x.symbol === s.symbol);
+                  const chg = a && a.prev_price > 0 ? ((a.current_price - a.prev_price) / a.prev_price) * 100 : 0;
+                  return (
+                    <div
+                      key={s.symbol}
+                      onClick={() => setSelected(s.symbol)}
+                      className={`wl-row ${selected === s.symbol ? 'active' : ''}`}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 12 }}>{s.symbol}</div>
+                        <div className="small muted">{s.name}</div>
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        <div className="mono" style={{ fontWeight: 700 }}>Δ{Number(a?.current_price ?? 0).toFixed(2)}</div>
+                        <div className={`mono small ${chg >= 0 ? 'up' : 'down'}`}>
+                          {chg >= 0 ? '+' : ''}{chg.toFixed(2)}%
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </aside>
+
+            {/* Center Column: Asset Header + Candlestick Chart + Activity Panel */}
+            <div className="center-col">
+              <div className="panel asset-header">
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>{selected}/Δ</h2>
+                    <span className={`badge ${isMetal ? 'badge-metal' : ''}`}>{activeMeta.category}</span>
+                  </div>
+                  <div className="small muted" style={{ marginTop: 2 }}>
+                    {activeMeta.name} — {activeMeta.note}
+                  </div>
+                </div>
+                <div className="asset-stats-row">
+                  <div className="stat-item">
+                    <span className="stat-label">Last Price</span>
+                    <span className="stat-value price-big">Δ{midPrice.toFixed(2)}</span>
+                  </div>
+                  <div className="stat-item">
+                    <span className="stat-label">24h Change</span>
+                    <span className={`stat-value ${chgPct >= 0 ? 'up' : 'down'}`}>
+                      {chgPct >= 0 ? '+' : ''}{chgPct.toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="stat-item">
+                    <span className="stat-label">High / Low</span>
+                    <span className="stat-value">Δ{high24.toFixed(2)} / Δ{low24.toFixed(2)}</span>
+                  </div>
+                  <div className="stat-item">
+                    <span className="stat-label">24h Vol</span>
+                    <span className="stat-value">{Number(activeAsset?.last_24h_volume ?? 0).toFixed(0)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* TradingView Lightweight Charts Candlestick Panel */}
+              <div className="panel">
+                <div className="panel-header" style={{ flexWrap: 'wrap' }}>
+                  <div>
+                    <strong style={{ fontSize: 12 }}>Price Chart (Δ)</strong>{' '}
+                    <span className="small muted">Scroll to zoom · Drag to pan</span>
+                  </div>
+                  <div className="chart-controls-row">
+                    {[20, 50, 100, 200].map((p) => {
+                      const colors: Record<number, string> = { 20: '#38bdf8', 50: '#f59e0b', 100: '#c084fc', 200: '#f472b6' };
+                      return (
+                        <span key={p} style={{ display: 'inline-flex', gap: 2 }}>
+                          <button
+                            type="button"
+                            className={`sma-chip ${smaOn[p] ? 'active' : ''}`}
+                            onClick={() => setSmaOn((prev) => ({ ...prev, [p]: !prev[p] }))}
+                          >
+                            <span className="sma-dot" style={{ background: colors[p] }} />
+                            SMA{p}
+                          </button>
+                          <button
+                            type="button"
+                            className={`bb-chip ${bbOn[p] ? 'active' : ''}`}
+                            onClick={() => setBbOn((prev) => ({ ...prev, [p]: !prev[p] }))}
+                          >
+                            BB
+                          </button>
+                        </span>
+                      );
+                    })}
+                    <button type="button" className="btn-mini" onClick={() => chartRef.current?.timeScale().fitContent()}>Fit</button>
+                    <button type="button" className="btn-mini" onClick={() => apiDownloadCandlesCsv(selected).catch(() => {})}>Export CSV</button>
+                  </div>
+                </div>
+                <div ref={chartContainerRef} style={{ width: '100%', minHeight: 310 }} />
+              </div>
+
+              {/* Bottom Activity Panel */}
+              <div className="panel">
+                <div className="panel-header">
+                  <div className="sub-tabs">
+                    <button type="button" className={`sub-tab ${subTab === 'tape' ? 'active' : ''}`} onClick={() => setSubTab('tape')}>
+                      Recent Trades
+                    </button>
+                    <button type="button" className={`sub-tab ${subTab === 'open-orders' ? 'active' : ''}`} onClick={() => setSubTab('open-orders')}>
+                      My Open Orders ({market?.openOrders?.length ?? 0})
+                    </button>
+                    <button type="button" className={`sub-tab ${subTab === 'my-trades' ? 'active' : ''}`} onClick={() => setSubTab('my-trades')}>
+                      My Trade History
+                    </button>
+                  </div>
+                </div>
+
+                {subTab === 'tape' && (
+                  <table>
+                    <thead>
+                      <tr><th>Security</th><th>Side</th><th>Price (Δ)</th><th>Qty</th><th>Total (Δ)</th><th>Trader</th></tr>
+                    </thead>
+                    <tbody>
+                      {(market?.recentTrades ?? []).slice(0, 14).map((t) => (
+                        <tr key={t.id}>
+                          <td className="mono" style={{ fontWeight: 700 }}>{t.symbol}</td>
+                          <td className={t.side === 'buy' ? 'up' : 'down'}>{t.side.toUpperCase()}</td>
+                          <td className="mono">Δ{Number(t.unit_price_delta).toFixed(2)}</td>
+                          <td className="mono">{Number(t.quantity).toFixed(2)}</td>
+                          <td className="mono">Δ{Number(t.gross_delta).toFixed(2)}</td>
+                          <td className="muted">{t.traderLabel}</td>
+                        </tr>
+                      ))}
+                      {(!market?.recentTrades?.length) && (
+                        <tr><td colSpan={6} className="muted">No trades recorded yet. Place the first order!</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                )}
+
+                {subTab === 'open-orders' && (
+                  <table>
+                    <thead>
+                      <tr><th>Order #</th><th>Security</th><th>Side</th><th>Limit (Δ)</th><th>Remaining</th><th>Action</th></tr>
+                    </thead>
+                    <tbody>
+                      {(market?.openOrders ?? []).map((o) => (
+                        <tr key={o.id}>
+                          <td className="mono">#{o.numeric_order_id}</td>
+                          <td className="mono">{o.symbol}</td>
+                          <td className={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</td>
+                          <td className="mono">Δ{Number(o.price).toFixed(2)}</td>
+                          <td className="mono">{Number(o.remaining).toFixed(2)} / {Number(o.quantity).toFixed(2)}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn-ghost"
+                              onClick={async () => {
+                                await apiCancelExchangeOrder(o.numeric_order_id);
+                                flash('ok', `Cancelled order #${o.numeric_order_id}.`);
+                                await loadMarket();
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                      {(!market?.openOrders?.length) && (
+                        <tr><td colSpan={6} className="muted">No open limit orders.</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                )}
+
+                {subTab === 'my-trades' && (
+                  <table>
+                    <thead>
+                      <tr><th>Security</th><th>Side</th><th>Price (Δ)</th><th>Qty</th><th>Entry Tax (Δ)</th><th>Fee</th></tr>
+                    </thead>
+                    <tbody>
+                      {(market?.myTrades ?? []).map((t) => (
+                        <tr key={t.id}>
+                          <td className="mono">{t.symbol}</td>
+                          <td className={t.side === 'buy' ? 'up' : 'down'}>{t.side.toUpperCase()}</td>
+                          <td className="mono">Δ{Number(t.unit_price_delta).toFixed(2)}</td>
+                          <td className="mono">{Number(t.quantity).toFixed(2)}</td>
+                          <td className="mono">Δ{Number(t.entry_tax_delta).toFixed(2)}</td>
+                          <td className="mono">{Number(t.protocol_fee_amount).toFixed(4)} {t.protocol_fee_symbol}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+
+            {/* Right Column: Transparent Level-2 ±5% Order Book + Order Ticket */}
+            <div className="right-col">
+              <div className="panel">
+                <div className="panel-header">
+                  <h3>Order Book (±5%)</h3>
+                  <span className="badge badge-band">Level 2</span>
+                </div>
+                <div className="ob-columns">
+                  <span>Price (Δ)</span>
+                  <span>Qty</span>
+                  <span>Total (Δ)</span>
+                  <span>vs Mid</span>
+                </div>
+                <div>
+                  {[...(book?.asks ?? [])].slice(0, 8).reverse().map((row) => (
+                    <div
+                      key={`ask-${row.orderId}`}
+                      className="ob-row"
+                      onClick={() => { setOrderType('LIMIT'); setLimitPrice(row.price.toFixed(2)); }}
+                    >
+                      <div className="ob-bar ask" style={{ width: `${Math.min(100, (row.remaining / maxAskSize) * 100)}%` }} />
+                      <span className="down">Δ{row.price.toFixed(2)}</span>
+                      <span>{row.remaining}</span>
+                      <span>{row.totalDelta.toFixed(0)}</span>
+                      <span className="muted">+{row.pctFromPrice.toFixed(1)}%</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="ob-spread-bar">
+                  <span>Current: <strong>Δ{midPrice.toFixed(2)}</strong></span>
+                  <span className="small muted">Spread: {spreadPct}%</span>
+                </div>
+                <div>
+                  {(book?.bids ?? []).slice(0, 8).map((row) => (
+                    <div
+                      key={`bid-${row.orderId}`}
+                      className="ob-row"
+                      onClick={() => { setOrderType('LIMIT'); setLimitPrice(row.price.toFixed(2)); }}
+                    >
+                      <div className="ob-bar bid" style={{ width: `${Math.min(100, (row.remaining / maxBidSize) * 100)}%` }} />
+                      <span className="up">Δ{row.price.toFixed(2)}</span>
+                      <span>{row.remaining}</span>
+                      <span>{row.totalDelta.toFixed(0)}</span>
+                      <span className="muted">{row.pctFromPrice.toFixed(1)}%</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Order Entry Ticket */}
+              <div className="panel">
+                <div className="ticket-sides">
+                  <button type="button" className={`side-btn ${side === 'BUY' ? 'active buy' : ''}`} onClick={() => setSide('BUY')}>
+                    Buy {selected}
+                  </button>
+                  <button type="button" className={`side-btn ${side === 'SELL' ? 'active sell' : ''}`} onClick={() => setSide('SELL')}>
+                    Sell {selected}
+                  </button>
+                </div>
+
+                <form className="ticket-form" onSubmit={handleSubmitOrder}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className="small muted">Order Type</span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button type="button" className={`btn-chip ${orderType === 'LIMIT' ? 'active' : ''}`} onClick={() => setOrderType('LIMIT')}>LIMIT</button>
+                      <button type="button" className={`btn-chip ${orderType === 'MARKET' ? 'active' : ''}`} onClick={() => setOrderType('MARKET')}>MARKET</button>
+                    </div>
+                  </div>
+
+                  {orderType === 'LIMIT' && (
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
+                        <span>Limit Price (Δ)</span>
+                        <span className="muted">±5% Band</span>
+                      </div>
+                      <input
+                        type="number"
+                        step="0.01"
+                        style={{ width: '100%' }}
+                        value={limitPrice}
+                        onChange={(e) => setLimitPrice(e.target.value)}
+                        required
+                      />
+                      <div className="quick-pcts">
+                        {[-5, -2, 0, 2, 5].map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            className="btn-mini"
+                            onClick={() => setLimitPrice((midPrice * (1 + pct / 100)).toFixed(2))}
+                          >
+                            {pct === 0 ? 'Mid' : `${pct > 0 ? '+' : ''}${pct}%`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
+                      <span>Quantity ({selected})</span>
+                      <span className="muted">
+                        Avail: {side === 'BUY' ? `Δ${(market?.balances.DELTA?.balance ?? 0).toFixed(2)}` : (market?.balances[selected]?.balance ?? 0).toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      style={{ width: '100%' }}
+                      value={qty}
+                      onChange={(e) => setQty(Math.max(0.1, Number(e.target.value)))}
+                      required
+                    />
+                  </div>
+
+                  <div className="ticket-summary">
+                    <div className="summary-line">
+                      <span className="muted">Est. Gross</span>
+                      <strong className="mono">Δ{estGross.toFixed(2)}</strong>
+                    </div>
+                    <div className="summary-line">
+                      <span className="muted">Entry Tax</span>
+                      <strong className="mono">{isMetal || side === 'SELL' ? '0% (Δ0.00)' : `1% (Δ${estTax.toFixed(2)})`}</strong>
+                    </div>
+                  </div>
+
+                  <button type="submit" className={side === 'BUY' ? 'btn-buy' : 'btn-sell'}>
+                    Place {orderType} {side} {selected}
+                  </button>
+                </form>
               </div>
             </div>
           </div>
-        </section>
+        )}
 
-        {/* Bank Bridge + PRV Private Transfer + ELM/OHM Panels */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <h3 className="text-sm font-extrabold flex items-center gap-1.5"><ArrowRightLeft className="w-4 h-4 text-indigo-600" /> Bank ↔ Exchange Bridge</h3>
-            <p className="text-[11px] text-slate-600">Move paper-backed metal or DELTA balances 1:1 between your bank account and the exchange.</p>
-            <select value={bridgeBankId} onChange={(e) => setBridgeBankId(e.target.value)} className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs">
-              {banks.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select>
-            <div className="flex gap-2">
-              <select value={bridgeAsset} onChange={(e) => setBridgeAsset(e.target.value)} className="rounded border border-slate-300 px-2 py-1.5 text-xs">
-                {['BRONZE', 'SILVER', 'GOLD', 'DELTA'].map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-              <input type="number" min={1} value={bridgeAmt} onChange={(e) => setBridgeAmt(Math.max(1, Number(e.target.value)))} className="flex-1 rounded border border-slate-300 px-2 py-1.5 text-xs font-mono" />
+        {/* PORTFOLIO VIEW */}
+        {navTab === 'portfolio' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              <div className="panel" style={{ padding: 16 }}>
+                <div className="stat-label">Total Portfolio NAV</div>
+                <div className="price-big mono up" style={{ marginTop: 4 }}>Δ{navValue.toFixed(2)}</div>
+              </div>
+              <div className="panel" style={{ padding: 16 }}>
+                <div className="stat-label">Available Delta Cash</div>
+                <div className="price-big mono" style={{ marginTop: 4 }}>Δ{(market?.balances.DELTA?.balance ?? 0).toFixed(2)}</div>
+              </div>
+              <div className="panel" style={{ padding: 16 }}>
+                <div className="stat-label">Open Orders</div>
+                <div className="price-big mono" style={{ marginTop: 4 }}>{market?.openOrders?.length ?? 0}</div>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={async () => { try { await apiBridgeBankMetal(bridgeBankId, bridgeAsset, bridgeAmt, 'TO_EXCHANGE'); flash('ok', 'Moved to Exchange.'); await load(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }} className="py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer">To Exchange</button>
-              <button type="button" onClick={async () => { try { await apiBridgeBankMetal(bridgeBankId, bridgeAsset, bridgeAmt, 'TO_BANK'); flash('ok', 'Moved to Bank.'); await load(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }} className="py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer">To Bank</button>
+
+            <div className="panel">
+              <div className="panel-header"><h3>Holdings Across All 6 Securities</h3></div>
+              <table>
+                <thead>
+                  <tr><th>Security</th><th>Type</th><th>Liquid</th><th>Staked</th><th>Escrowed</th><th>Spot Price (Δ)</th><th>Value (Δ)</th></tr>
+                </thead>
+                <tbody>
+                  {SECURITIES.map((s) => {
+                    const a = market?.assets.find((x) => x.symbol === s.symbol);
+                    const b = market?.balances[s.symbol];
+                    const totalUnits = (b?.balance ?? 0) + (b?.stakedBalance ?? 0) + (b?.escrowedBalance ?? 0);
+                    return (
+                      <tr key={s.symbol}>
+                        <td className="mono" style={{ fontWeight: 700 }}>{s.symbol}</td>
+                        <td className="muted">{s.category}</td>
+                        <td className="mono">{(b?.balance ?? 0).toFixed(2)}</td>
+                        <td className="mono">{(b?.stakedBalance ?? 0).toFixed(2)}</td>
+                        <td className="mono">{(b?.escrowedBalance ?? 0).toFixed(2)}</td>
+                        <td className="mono">Δ{Number(a?.current_price ?? 0).toFixed(2)}</td>
+                        <td className="mono up" style={{ fontWeight: 700 }}>Δ{(totalUnits * Number(a?.current_price ?? 0)).toFixed(2)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
+        )}
 
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-extrabold flex items-center gap-1.5"><Shield className="w-4 h-4 text-purple-600" /> PRV Private Transfer</h3>
-              {market && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-100 text-purple-900 text-[10px] font-bold">
-                  {market.prvQuote.currentTransferFeePct.toFixed(2)}%
-                  {market.prvQuote.trend30m === 'increasing' ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                </span>
+        {/* VAULT & STAKING VIEW */}
+        {navTab === 'vault' && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 12 }}>
+            <div className="panel" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <ArrowRightLeft className="w-4 h-4" /> National Reserve Bank Bridge
+              </h3>
+              <p className="small muted" style={{ margin: 0 }}>
+                Move paper-backed metal bills or Δ 1:1 between your National Reserve Bank account and the exchange.
+              </p>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <select value={bridgeAsset} onChange={(e) => setBridgeAsset(e.target.value)} style={{ flex: 1 }}>
+                  {['BRONZE', 'SILVER', 'GOLD', 'DELTA'].map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+                <input type="number" min={1} value={bridgeAmt} onChange={(e) => setBridgeAmt(Math.max(1, Number(e.target.value)))} style={{ width: 90 }} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <button type="button" className="btn-buy" onClick={async () => { try { await apiBridgeBankMetal(NATIONAL_BANK_ID, bridgeAsset, bridgeAmt, 'TO_EXCHANGE'); flash('ok', 'Moved to Exchange.'); await loadMarket(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }}>To Exchange</button>
+                <button type="button" className="btn-ghost" onClick={async () => { try { await apiBridgeBankMetal(NATIONAL_BANK_ID, bridgeAsset, bridgeAmt, 'TO_BANK'); flash('ok', 'Moved to Bank.'); await loadMarket(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }}>To Bank</button>
+              </div>
+            </div>
+
+            <div className="panel" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Shield className="w-4 h-4" /> PRV Private Transfer
+                </h3>
+                {market && (
+                  <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    {market.prvQuote.currentTransferFeePct.toFixed(2)}%
+                    {market.prvQuote.trend30m === 'increasing' ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                  </span>
+                )}
+              </div>
+              <input type="text" value={prvRecipient} onChange={(e) => setPrvRecipient(e.target.value)} placeholder="Recipient Account #" />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input type="number" min={0.1} step="0.5" value={prvAmount} onChange={(e) => setPrvAmount(Math.max(0.1, Number(e.target.value)))} style={{ width: 90 }} />
+                <select value={prvMode} onChange={(e) => setPrvMode(e.target.value as 'market' | 'custom')} style={{ flex: 1 }}>
+                  <option value="market">Instant (Market Rate)</option>
+                  <option value="custom">Custom Max Fee (4–8%)</option>
+                </select>
+              </div>
+              {prvMode === 'custom' && (
+                <input type="number" min={4} max={8} step="0.2" value={prvMaxFee} onChange={(e) => setPrvMaxFee(Number(e.target.value))} />
               )}
+              <button type="button" className="btn-buy" onClick={() => handlePrvSend(false)}>Send PRV Privately</button>
             </div>
-            <input type="text" value={prvRecipient} onChange={(e) => setPrvRecipient(e.target.value)} placeholder="Recipient Account #" className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
-            <div className="flex gap-2">
-              <input type="number" min={0.1} step="0.5" value={prvAmount} onChange={(e) => setPrvAmount(Math.max(0.1, Number(e.target.value)))} className="w-24 rounded border border-slate-300 px-2 py-1.5 text-xs font-mono" />
-              <select value={prvMode} onChange={(e) => setPrvMode(e.target.value as 'market' | 'custom')} className="flex-1 rounded border border-slate-300 px-2 py-1.5 text-xs">
-                <option value="market">Instant (Market Rate)</option>
-                <option value="custom">Custom Max Fee (4%–8%)</option>
-              </select>
-            </div>
-            {prvMode === 'custom' && (
-              <input type="number" min={4} max={8} step="0.2" value={prvMaxFee} onChange={(e) => setPrvMaxFee(Number(e.target.value))} className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
-            )}
-            <button type="button" onClick={() => handlePrvSend(false)} className="w-full py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer">
-              Send PRV Privately
-            </button>
-          </div>
 
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <h3 className="text-sm font-extrabold flex items-center gap-1.5"><Lock className="w-4 h-4 text-emerald-600" /> OHM Staking &amp; ELM Pay</h3>
-            <div className="text-xs text-slate-600">
-              OHM Liquid: <strong>{(market?.balances.OHM?.balance ?? 0).toFixed(2)}</strong> • Staked: <strong>{(market?.balances.OHM?.stakedBalance ?? 0).toFixed(2)}</strong> (48h unlock)
-            </div>
-            <div className="flex gap-1.5">
-              <input type="number" min={0.1} value={ohmAmt} onChange={(e) => setOhmAmt(Math.max(0.1, Number(e.target.value)))} className="w-20 rounded border border-slate-300 px-2 py-1 text-xs font-mono" />
-              <button type="button" onClick={async () => { try { await apiStakeOhm(ohmAmt); flash('ok', 'Staked OHM.'); await load(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }} className="flex-1 py-1 rounded bg-emerald-600 text-white text-xs font-bold cursor-pointer">Stake</button>
-              <button type="button" onClick={async () => { try { await apiUnstakeOhm(ohmAmt); flash('ok', '48-hour unlock started.'); await load(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }} className="flex-1 py-1 rounded bg-slate-800 text-white text-xs font-bold cursor-pointer">Unstake</button>
-            </div>
-            <div className="border-t border-slate-200 pt-2 space-y-1.5">
-              <div className="text-xs text-slate-600">ELM Balance: <strong>{(market?.balances.ELM?.balance ?? 0).toFixed(2)}</strong> (0.50%/day TWAB yield)</div>
-              <div className="flex gap-1.5">
-                <input type="number" min={0.5} value={elmAmt} onChange={(e) => setElmAmt(Math.max(0.5, Number(e.target.value)))} className="w-20 rounded border border-slate-300 px-2 py-1 text-xs font-mono" />
-                <input type="text" value={elmItem} onChange={(e) => setElmItem(e.target.value)} className="flex-1 rounded border border-slate-300 px-2 py-1 text-xs" />
-                <button type="button" onClick={async () => { try { const r = await apiElmMerchantPay(elmAmt, elmItem); flash('ok', `Paid ${r.paid} ELM (burned ${r.burned}).`); await load(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }} className="px-3 py-1 rounded bg-indigo-600 text-white text-xs font-bold cursor-pointer">Pay</button>
+            <div className="panel" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Lock className="w-4 h-4" /> OHM Staking &amp; ELM Pay
+              </h3>
+              <div className="small muted">
+                OHM Liquid: <strong>{(market?.balances.OHM?.balance ?? 0).toFixed(2)}</strong> • Staked: <strong>{(market?.balances.OHM?.stakedBalance ?? 0).toFixed(2)}</strong>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input type="number" min={0.1} value={ohmAmt} onChange={(e) => setOhmAmt(Math.max(0.1, Number(e.target.value)))} style={{ width: 80 }} />
+                <button type="button" className="btn-buy" onClick={async () => { try { await apiStakeOhm(ohmAmt); flash('ok', 'Staked OHM.'); await loadMarket(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }}>Stake</button>
+                <button type="button" className="btn-ghost" onClick={async () => { try { await apiUnstakeOhm(ohmAmt); flash('ok', '48h unlock started.'); await loadMarket(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }}>Unstake</button>
+              </div>
+              <div className="small muted" style={{ borderTop: '1px solid #242b3d', paddingTop: 8 }}>
+                ELM Balance: <strong>{(market?.balances.ELM?.balance ?? 0).toFixed(2)}</strong> (0.50%/day TWAB)
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input type="number" min={0.5} value={elmAmt} onChange={(e) => setElmAmt(Math.max(0.5, Number(e.target.value)))} style={{ width: 70 }} />
+                <input type="text" value={elmItem} onChange={(e) => setElmItem(e.target.value)} style={{ flex: 1 }} />
+                <button type="button" className="btn-ghost" onClick={async () => { try { const r = await apiElmMerchantPay(elmAmt, elmItem); flash('ok', `Paid ${r.paid} ELM (burn: ${r.burned}).`); await loadMarket(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }}>Pay</button>
               </div>
             </div>
           </div>
-        </section>
+        )}
 
         {prvConfirmModal && (
-          <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center p-4 z-50">
-            <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl">
-              <h3 className="font-extrabold text-sm">Confirm Queued PRV Transfer</h3>
-              <p className="text-xs text-slate-600">
-                Your custom max fee ({prvMaxFee}%) is below the current fee. Estimated wait time: <strong>{prvConfirmModal.minMinutes} to {prvConfirmModal.maxMinutes} minutes</strong>. Continue and place funds in escrow?
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
+            <div className="panel" style={{ maxWidth: 400, width: '100%', padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <h3 style={{ margin: 0 }}>Confirm Queued PRV Transfer</h3>
+              <p className="small muted" style={{ margin: 0 }}>
+                Estimated wait for fee ≤ {prvMaxFee}%: <strong>{prvConfirmModal.minMinutes}–{prvConfirmModal.maxMinutes} minutes</strong>. Escrow funds and execute automatically when fee drops?
               </p>
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setPrvConfirmModal(null)} className="px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-bold cursor-pointer">Cancel</button>
-                <button type="button" onClick={() => handlePrvSend(true)} className="px-3 py-1.5 rounded-lg bg-purple-600 text-white text-xs font-bold cursor-pointer">Continue &amp; Queue</button>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn-ghost" onClick={() => setPrvConfirmModal(null)}>Cancel</button>
+                <button type="button" className="btn-buy" style={{ width: 'auto', padding: '6px 14px' }} onClick={() => handlePrvSend(true)}>Confirm &amp; Queue</button>
               </div>
             </div>
           </div>

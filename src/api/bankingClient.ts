@@ -35,6 +35,8 @@ export interface BankReserveStatus {
   remainingMintableValue: number;
   remainingMintableSheetsAt1: number;
   underReserved: boolean;
+  deltaUnitPrice?: number;
+  outstandingDeltaValue?: number;
 }
 
 export interface BankInfo {
@@ -61,6 +63,8 @@ export interface BillVerifyResult {
   metal?: MetalCurrency;
   denomination?: number;
   valueLabel?: string;
+  deltaUnitPrice?: number;
+  deltaValue?: number;
   currentBankName?: string;
   issuingBankName?: string;
   issuedAt?: string;
@@ -345,6 +349,30 @@ export interface SimMarketOverview {
     created_at: string;
   }>;
   ohmUnlocks: Array<{ id: string; amount: number; unlocks_at: string; status: string }>;
+  openOrders?: Array<{
+    id: string;
+    numeric_order_id: number;
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    price: number;
+    quantity: number;
+    filled_quantity: number;
+    remaining: number;
+    status: string;
+    created_at: string;
+  }>;
+  myTrades?: Array<{
+    id: string;
+    symbol: string;
+    side: string;
+    quantity: number;
+    unit_price_delta: number;
+    gross_delta: number;
+    entry_tax_delta: number;
+    protocol_fee_amount: number;
+    protocol_fee_symbol: string;
+    created_at: string;
+  }>;
   recentTrades: Array<{
     id: string;
     symbol: string;
@@ -358,10 +386,72 @@ export interface SimMarketOverview {
 }
 
 export const apiGetSimMarket = () => bankFetch<SimMarketOverview>('/api/sim/market');
+export interface TransparentOrderRow {
+  orderId: number;
+  clientOrderId: string;
+  ownerId: string;
+  side: 'BUY' | 'SELL';
+  price: number;
+  quantity: number;
+  remaining: number;
+  totalDelta: number;
+  pctFromPrice: number;
+  createdAt: number;
+}
+
+export interface TransparentOrderBook {
+  symbol: string;
+  pair: string;
+  currentPrice: number;
+  bestBid: number;
+  bestAsk: number;
+  bids: TransparentOrderRow[];
+  asks: TransparentOrderRow[];
+}
+
 export const apiGetOrderBook = (symbol: string) =>
-  bankFetch<{ bids: Array<{ price: number; size: number }>; asks: Array<{ price: number; size: number }> }>(
-    `/api/sim/orderbook/${encodeURIComponent(symbol)}`
+  bankFetch<TransparentOrderBook>(
+    `/api/sim/book/${encodeURIComponent(symbol)}`
   );
+
+export const apiPlaceExchangeOrder = (payload: {
+  symbol: TradeableSymbol;
+  side: 'BUY' | 'SELL';
+  type: 'LIMIT' | 'MARKET';
+  price?: number;
+  quantity: number;
+  enforceBand?: boolean;
+}) =>
+  bankFetch<{
+    order: { orderId: number; status: string; remaining: number; filledQuantity: number; price: number };
+    filledQuantity: number;
+    grossDelta: number;
+    entryTaxDelta: number;
+    protocolFeeAmount: number;
+    lastPrice: number;
+    fills: number;
+  }>('/api/sim/orders', { method: 'POST', body: JSON.stringify(payload) });
+
+export const apiCancelExchangeOrder = (orderId: number) =>
+  bankFetch<{ ok: boolean; cancelledOrderId: number }>(
+    `/api/sim/orders/${encodeURIComponent(String(orderId))}`,
+    { method: 'DELETE' }
+  );
+
+export const apiDownloadCandlesCsv = async (symbol: string) => {
+  const token = getAuthToken();
+  const res = await fetch(`/api/sim/candles/${encodeURIComponent(symbol)}/csv`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error('Could not export CSV history.');
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `fennlandia-${symbol}-history.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
 export const apiExecuteSimTrade = (symbol: TradeableSymbol, side: 'buy' | 'sell', quantity: number) =>
   bankFetch<{
     tradeId: string;

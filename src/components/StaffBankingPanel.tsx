@@ -1,13 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, GitMerge, Landmark, Play, RefreshCw, UserCheck } from 'lucide-react';
+import { Building2, Landmark, Play, RefreshCw, ShieldCheck, UserCheck } from 'lucide-react';
 import {
   apiAdvanceSimTick,
-  apiCreateCustomBank,
   apiGetAdminSimState,
   apiGrantSimBalance,
   apiListBankerCandidates,
   apiListBanks,
-  apiMergeBanks,
   apiRunSimSettlement,
   apiSeedBankReserves,
   apiToggleBankerRole,
@@ -24,37 +22,25 @@ interface StaffBankingPanelProps {
 }
 
 const METALS: MetalCurrency[] = ['BRONZE', 'SILVER', 'GOLD'];
+const NRB_ID = 'bank-national-reserve';
 
 export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOpenBankerConsole }) => {
   const isAdmin = user.role === 'admin';
-  const [banks, setBanks] = useState<BankInfo[]>([]);
+  const [nrb, setNrb] = useState<BankInfo | null>(null);
   const [allCurrencies, setAllCurrencies] = useState<string[]>([]);
   const [candidates, setCandidates] = useState<Array<{ accountNumber: string; role: string; classId: string | null; bankerBankIds: string[] }>>([]);
   const [simState, setSimState] = useState<Awaited<ReturnType<typeof apiGetAdminSimState>> | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  // Create bank form
-  const [newName, setNewName] = useState('');
-  const [newCode, setNewCode] = useState('');
-  const [newMult, setNewMult] = useState(5.0);
-
-  // Merge wizard
-  const [mergeIds, setMergeIds] = useState<string[]>([]);
-  const [mergeName, setMergeName] = useState('');
-  const [mergeCode, setMergeCode] = useState('');
-
-  // Reserve seed
-  const [seedBankId, setSeedBankId] = useState('');
+  // Vault reserve seed
   const [seedMetal, setSeedMetal] = useState<MetalCurrency>('BRONZE');
   const [seedCoins, setSeedCoins] = useState(20);
+  const [reserveMult, setReserveMult] = useState<number>(5.0);
 
-  // Sim grant
+  // Exchange grant
   const [grantAcc, setGrantAcc] = useState('');
   const [grantSym, setGrantSym] = useState('DELTA');
   const [grantAmt, setGrantAmt] = useState(500);
-
-  // Banker role toggle
-  const [selectedBankForStaff, setSelectedBankForStaff] = useState('');
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
@@ -67,13 +53,12 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
       apiListBankerCandidates(),
       apiGetAdminSimState(),
     ]);
-    setBanks(bRes.banks);
+    const primaryBank = bRes.banks.find((b) => b.id === NRB_ID) ?? bRes.banks[0] ?? null;
+    setNrb(primaryBank);
+    if (primaryBank) setReserveMult(primaryBank.reserveMultiplier);
     setAllCurrencies(bRes.allCurrencies);
     setCandidates(cRes.users);
     setSimState(sRes);
-    const firstActive = bRes.banks.find((b) => b.status === 'ACTIVE');
-    if (firstActive && !selectedBankForStaff) setSelectedBankForStaff(firstActive.id);
-    if (firstActive && !seedBankId) setSeedBankId(firstActive.id);
   };
 
   useEffect(() => {
@@ -81,6 +66,7 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
   }, []);
 
   const cfg = (simState?.config ?? {}) as Record<string, unknown>;
+  const bankId = nrb?.id ?? NRB_ID;
 
   return (
     <div className="space-y-5">
@@ -95,9 +81,9 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
         <div className="flex items-center gap-2">
           <Landmark className="w-5 h-5 text-amber-600" />
           <div>
-            <h2 className="text-sm font-extrabold text-slate-900">National Banks, Currencies &amp; Market Simulator</h2>
+            <h2 className="text-sm font-extrabold text-slate-900">National Reserve Bank (NRB) &amp; Exchange Controls</h2>
             <p className="text-xs text-slate-600">
-              Every app currency automatically gets a National Bank. Toggle currencies per bank and assign the Banker role to teachers or individual students.
+              All platform apps pay out in Delta (Δ). Manage the single National Reserve Bank, toggle the 7 game currencies, assign Bankers, and control the exchange loop.
             </p>
           </div>
         </div>
@@ -111,11 +97,11 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
         </div>
       </div>
 
-      {/* Market Simulator Control Center */}
+      {/* Market Exchange Control Center */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-extrabold flex items-center gap-1.5">
-            <Play className="w-4 h-4 text-indigo-600" /> Market Simulator Control Center
+            <Play className="w-4 h-4 text-indigo-600" /> Exchange Loop Control Center
           </h3>
           <div className="flex flex-wrap gap-2 text-xs font-mono">
             <span className="px-2 py-0.5 rounded bg-slate-100">Day {String(cfg.day_number ?? 1)} / 140</span>
@@ -148,7 +134,7 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
           ))}
         </div>
         <div className="flex flex-wrap gap-2 items-center border-t border-slate-200 pt-2">
-          <span className="text-xs font-bold text-slate-600">Grant Starting Exchange Funds:</span>
+          <span className="text-xs font-bold text-slate-600">Grant Exchange Funds:</span>
           <input type="text" value={grantAcc} onChange={(e) => setGrantAcc(e.target.value)} placeholder="Account #" className="w-28 rounded border border-slate-300 px-2 py-1 text-xs font-mono" />
           <select value={grantSym} onChange={(e) => setGrantSym(e.target.value)} className="rounded border border-slate-300 px-2 py-1 text-xs">
             {['DELTA', 'GOLD', 'SILVER', 'BRONZE', 'ELM', 'OHM', 'PRV'].map((s) => <option key={s} value={s}>{s}</option>)}
@@ -160,28 +146,129 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
         </div>
       </section>
 
+      {/* Single National Reserve Bank Vault, Leverage & 7-Currency Toggles */}
+      {nrb && (
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-extrabold flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-amber-600" /> {nrb.name}
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100">{nrb.shortCode}</span>
+              </h3>
+              <p className="text-xs text-slate-500">
+                Single central bank • Fractional reserve leverage: <strong>{nrb.reserveMultiplier}:1</strong> (up to 5:1)
+              </p>
+            </div>
+            {isAdmin && (
+              <div className="flex items-center gap-2 text-xs">
+                <label className="font-bold text-slate-700" htmlFor="nrb-mult-slider">
+                  Reserve Multiplier: <span className="font-mono">{reserveMult.toFixed(1)}×</span>
+                </label>
+                <input
+                  id="nrb-mult-slider"
+                  type="range"
+                  min={1}
+                  max={5}
+                  step={0.5}
+                  value={reserveMult}
+                  onChange={(e) => setReserveMult(Number(e.target.value))}
+                  className="w-28"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await apiUpdateBank(bankId, { reserveMultiplier: reserveMult });
+                      flash('ok', `Reserve multiplier updated to ${reserveMult.toFixed(1)}:1.`);
+                      await load();
+                    } catch (err) {
+                      flash('err', err instanceof Error ? err.message : 'Failed');
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                >
+                  Apply
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {nrb.reserves.map((r) => (
+              <div key={r.metal} className={`rounded-xl border p-3 ${r.underReserved ? 'border-rose-400 bg-rose-50' : 'border-slate-200 bg-slate-50'}`}>
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold text-slate-900">{r.metal}</span>
+                  <span className="font-mono font-bold text-indigo-700">
+                    Δ{Number(r.deltaUnitPrice ?? 0).toFixed(2)} / coin
+                  </span>
+                </div>
+                <div className="mt-1.5 text-slate-700">Vault Coins: <strong>{r.verifiedCoinCount}</strong></div>
+                <div className="text-slate-700">Bills Out: <strong>{r.outstandingValue}</strong> / {r.maxIssuableValue}</div>
+                <div className="text-[11px] font-mono text-slate-500 mt-1">
+                  Live Bill Value: Δ{Number(r.outstandingDeltaValue ?? 0).toFixed(2)}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-2 items-center border-t border-slate-200 pt-3">
+            <span className="text-xs font-bold">Seed Vault Coins:</span>
+            <select value={seedMetal} onChange={(e) => setSeedMetal(e.target.value as MetalCurrency)} className="rounded border border-slate-300 px-2 py-1 text-xs">
+              {METALS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+            <input type="number" min={0} value={seedCoins} onChange={(e) => setSeedCoins(Math.max(0, Number(e.target.value)))} className="w-20 rounded border border-slate-300 px-2 py-1 text-xs" />
+            <button type="button" onClick={async () => { await apiSeedBankReserves(bankId, seedMetal, seedCoins); flash('ok', `Set NRB ${seedMetal} vault to ${seedCoins} coin(s).`); await load(); }} className="px-3 py-1 rounded bg-emerald-600 text-white text-xs font-bold cursor-pointer">
+              Set Vault Coins
+            </button>
+          </div>
+
+          <div className="border-t border-slate-200 pt-3">
+            <div className="text-[10px] font-bold uppercase text-slate-500 mb-1.5">Enabled Game Currencies (7 total — click to toggle)</div>
+            <div className="flex flex-wrap gap-1.5">
+              {allCurrencies.map((code) => {
+                const entry = nrb.currencies.find((c) => c.currencyCode === code);
+                const on = entry?.enabled ?? false;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={async () => {
+                      await apiUpdateBank(bankId, { currencyCode: code, enabled: !on });
+                      await load();
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                      on ? 'bg-indigo-600 border-indigo-600 text-white' : 'bg-white border-slate-300 text-slate-500'
+                    }`}
+                  >
+                    {code}: {on ? 'ON' : 'OFF'}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Banker Role Toggle Panel (Teachers & Individual Students) */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-extrabold flex items-center gap-1.5">
-            <UserCheck className="w-4 h-4 text-emerald-600" /> Toggle Banker Role (Teachers &amp; Individual Students)
+            <UserCheck className="w-4 h-4 text-emerald-600" /> Toggle Banker Role for National Reserve Bank
           </h3>
-          <select value={selectedBankForStaff} onChange={(e) => setSelectedBankForStaff(e.target.value)} className="rounded border border-slate-300 px-2.5 py-1 text-xs font-bold">
-            {banks.filter((b) => b.status === 'ACTIVE').map((b) => (
-              <option key={b.id} value={b.id}>{b.name} ({b.shortCode})</option>
-            ))}
-          </select>
+          <span className="text-[11px] text-slate-500">
+            Works for teachers and individual student accounts
+          </span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 max-h-56 overflow-y-auto">
           {candidates.map((c) => {
-            const active = c.bankerBankIds.includes(selectedBankForStaff);
+            const active = c.bankerBankIds.includes(bankId);
             return (
               <button
                 key={c.accountNumber}
                 type="button"
                 onClick={async () => {
                   try {
-                    await apiToggleBankerRole(selectedBankForStaff, c.accountNumber, !active);
+                    await apiToggleBankerRole(bankId, c.accountNumber, !active);
                     flash('ok', `Banker role ${!active ? 'enabled' : 'removed'} for #${c.accountNumber}.`);
                     await load();
                   } catch (err) {
@@ -199,151 +286,6 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
           })}
         </div>
       </section>
-
-      {/* Banks Grid with Individual Currency Toggles */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl p-3">
-          <div className="flex flex-wrap gap-2 items-center">
-            <span className="text-xs font-bold">Seed Vault Coins:</span>
-            <select value={seedBankId} onChange={(e) => setSeedBankId(e.target.value)} className="rounded border border-slate-300 px-2 py-1 text-xs">
-              {banks.filter((b) => b.status === 'ACTIVE').map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select>
-            <select value={seedMetal} onChange={(e) => setSeedMetal(e.target.value as MetalCurrency)} className="rounded border border-slate-300 px-2 py-1 text-xs">
-              {METALS.map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
-            <input type="number" min={0} value={seedCoins} onChange={(e) => setSeedCoins(Math.max(0, Number(e.target.value)))} className="w-20 rounded border border-slate-300 px-2 py-1 text-xs" />
-            <button type="button" onClick={async () => { await apiSeedBankReserves(seedBankId, seedMetal, seedCoins); flash('ok', `Set ${seedMetal} vault to ${seedCoins} coin(s).`); await load(); }} className="px-3 py-1 rounded bg-emerald-600 text-white text-xs font-bold cursor-pointer">
-              Set Vault Coins
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {banks.map((b) => (
-            <div key={b.id} className={`bg-white border rounded-2xl p-4 space-y-3 ${b.status === 'ACTIVE' ? 'border-slate-200' : 'border-slate-300 opacity-65'}`}>
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="font-extrabold text-sm flex items-center gap-1.5">
-                    {b.name}
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100">{b.shortCode}</span>
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    {b.isNational ? 'National Bank' : 'Custom Bank'} • Status: {b.status} • Leverage: {b.reserveMultiplier}:1
-                  </div>
-                </div>
-                {isAdmin && b.status === 'ACTIVE' && (
-                  <label className="flex items-center gap-1 text-[10px] font-bold">
-                    <input
-                      type="checkbox"
-                      checked={mergeIds.includes(b.id)}
-                      onChange={(e) =>
-                        setMergeIds((p) => (e.target.checked ? [...p, b.id] : p.filter((x) => x !== b.id)))
-                      }
-                    />
-                    Merge
-                  </label>
-                )}
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 text-[11px]">
-                {b.reserves.map((r) => (
-                  <div key={r.metal} className={`rounded border p-2 ${r.underReserved ? 'border-rose-400 bg-rose-50' : 'border-slate-200 bg-slate-50'}`}>
-                    <div className="font-bold">{r.metal}</div>
-                    <div>Coins: {r.verifiedCoinCount}</div>
-                    <div>Out: {r.outstandingValue}/{r.maxIssuableValue}</div>
-                  </div>
-                ))}
-              </div>
-
-              <div>
-                <div className="text-[10px] font-bold uppercase text-slate-500 mb-1">Enabled Currencies (click to toggle)</div>
-                <div className="flex flex-wrap gap-1">
-                  {allCurrencies.map((code) => {
-                    const entry = b.currencies.find((c) => c.currencyCode === code);
-                    const on = entry?.enabled ?? false;
-                    return (
-                      <button
-                        key={code}
-                        type="button"
-                        disabled={b.status !== 'ACTIVE'}
-                        onClick={async () => {
-                          await apiUpdateBank(b.id, { currencyCode: code, enabled: !on });
-                          await load();
-                        }}
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
-                          on ? 'bg-indigo-600 border-indigo-600 text-white' : 'bg-white border-slate-300 text-slate-500'
-                        }`}
-                      >
-                        {code}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Admin Only: Create Custom Bank & Atomic Bank Merger */}
-      {isAdmin && (
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <h3 className="text-sm font-extrabold">Create Custom Classroom Bank (up to 6 active)</h3>
-            <div className="flex flex-wrap gap-2">
-              <input type="text" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Bank Name" className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
-              <input type="text" value={newCode} onChange={(e) => setNewCode(e.target.value)} placeholder="CODE" className="w-24 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono uppercase" />
-              <input type="number" step="0.5" min={1} max={5} value={newMult} onChange={(e) => setNewMult(Number(e.target.value))} className="w-16 rounded border border-slate-300 px-2 py-1.5 text-xs" />
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await apiCreateCustomBank({ name: newName, shortCode: newCode, reserveMultiplier: newMult });
-                    setNewName('');
-                    setNewCode('');
-                    flash('ok', 'Custom bank created!');
-                    await load();
-                  } catch (err) {
-                    flash('err', err instanceof Error ? err.message : 'Failed');
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer"
-              >
-                Create Bank
-              </button>
-            </div>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <h3 className="text-sm font-extrabold flex items-center gap-1.5">
-              <GitMerge className="w-4 h-4 text-purple-600" /> Atomic Bank Merger ({mergeIds.length} selected)
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              <input type="text" value={mergeName} onChange={(e) => setMergeName(e.target.value)} placeholder="Merged Bank Name" className="flex-1 rounded border border-slate-300 px-2.5 py-1.5 text-xs" />
-              <input type="text" value={mergeCode} onChange={(e) => setMergeCode(e.target.value)} placeholder="CODE" className="w-24 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-mono uppercase" />
-              <button
-                type="button"
-                disabled={mergeIds.length < 2}
-                onClick={async () => {
-                  try {
-                    await apiMergeBanks({ sourceBankIds: mergeIds, newName: mergeName, newShortCode: mergeCode, newReserveMultiplier: 5.0 });
-                    setMergeIds([]);
-                    setMergeName('');
-                    setMergeCode('');
-                    flash('ok', 'Banks merged atomically! All prior QR bills remain valid.');
-                    await load();
-                  } catch (err) {
-                    flash('err', err instanceof Error ? err.message : 'Merge failed');
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-purple-600 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
-              >
-                Execute Merger
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
     </div>
   );
 };

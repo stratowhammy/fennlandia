@@ -1,0 +1,469 @@
+/* Scoped dark institutional terminal styles ported directly from 0xExchange (AIX) */
+.fenn-exchange-root {
+  --bg: #0b0e14;
+  --panel: #131722;
+  --panel-alt: #181d2a;
+  --border: #242b3d;
+  --text: #e6ebf5;
+  --muted: #8b95ad;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --green: #16c784;
+  --green-soft: rgba(22, 199, 132, 0.14);
+  --red: #ea3943;
+  --red-soft: rgba(234, 57, 67, 0.14);
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.14);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-x: hidden;
+}
+
+.fenn-exchange-root .mono { font-family: var(--mono); }
+.fenn-exchange-root .muted { color: var(--muted); }
+.fenn-exchange-root .small { font-size: 11px; }
+.fenn-exchange-root .up { color: var(--green); }
+.fenn-exchange-root .down { color: var(--red); }
+
+.fenn-exchange-root .topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: #0f131c;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.fenn-exchange-root .topbar-benchmarks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fenn-exchange-root .bench-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text);
+}
+.fenn-exchange-root .bench-pill:hover,
+.fenn-exchange-root .bench-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.fenn-exchange-root .bench-sym { font-weight: 700; }
+
+.fenn-exchange-root .session-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(22, 199, 132, 0.35);
+  background: rgba(22, 199, 132, 0.1);
+  color: var(--green);
+  font-size: 11px;
+  font-weight: 700;
+}
+.fenn-exchange-root .session-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+}
+
+.fenn-exchange-root .main-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 14px;
+  background: #0f131c;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+.fenn-exchange-root .nav-tab {
+  padding: 10px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fenn-exchange-root .nav-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.fenn-exchange-root .workspace {
+  padding: 12px;
+  max-width: 1560px;
+  margin: 0 auto;
+}
+
+.fenn-exchange-root .panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.fenn-exchange-root .panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-alt);
+}
+.fenn-exchange-root .panel-header h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.fenn-exchange-root .trade-grid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 310px;
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 1180px) {
+  .fenn-exchange-root .trade-grid {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+  .fenn-exchange-root .watchlist-panel {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 780px) {
+  .fenn-exchange-root .trade-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.fenn-exchange-root .watchlist-filters {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.fenn-exchange-root input,
+.fenn-exchange-root select {
+  background: #0b0e14;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.fenn-exchange-root input:focus,
+.fenn-exchange-root select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.fenn-exchange-root .wl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(36, 43, 61, 0.6);
+  cursor: pointer;
+}
+.fenn-exchange-root .wl-row:hover { background: rgba(255, 255, 255, 0.03); }
+.fenn-exchange-root .wl-row.active {
+  background: var(--accent-soft);
+  border-left: 3px solid var(--accent);
+}
+
+.fenn-exchange-root .center-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.fenn-exchange-root .asset-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.fenn-exchange-root .asset-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+.fenn-exchange-root .stat-item {
+  display: flex;
+  flex-direction: column;
+}
+.fenn-exchange-root .stat-label {
+  font-size: 10px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.fenn-exchange-root .stat-value {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 13px;
+}
+.fenn-exchange-root .price-big {
+  font-size: 18px;
+}
+
+.fenn-exchange-root .badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--accent-soft);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+.fenn-exchange-root .badge-metal {
+  background: var(--amber-soft);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+.fenn-exchange-root .badge-band {
+  background: rgba(22, 199, 132, 0.12);
+  color: var(--green);
+  border-color: rgba(22, 199, 132, 0.35);
+}
+
+.fenn-exchange-root .chart-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.fenn-exchange-root .sma-chip,
+.fenn-exchange-root .bb-chip,
+.fenn-exchange-root .btn-chip,
+.fenn-exchange-root .btn-mini {
+  padding: 3px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: #0f131c;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.fenn-exchange-root .sma-chip.active,
+.fenn-exchange-root .bb-chip.active,
+.fenn-exchange-root .btn-chip.active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.fenn-exchange-root .sma-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+
+.fenn-exchange-root .ob-columns,
+.fenn-exchange-root .ob-row {
+  display: grid;
+  grid-template-columns: 1fr 0.8fr 1fr 0.7fr;
+  gap: 4px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-family: var(--mono);
+  align-items: center;
+  position: relative;
+}
+.fenn-exchange-root .ob-columns {
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10px;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px;
+}
+.fenn-exchange-root .ob-columns span:not(:first-child),
+.fenn-exchange-root .ob-row span:not(:first-child) {
+  text-align: right;
+}
+.fenn-exchange-root .ob-row {
+  cursor: pointer;
+}
+.fenn-exchange-root .ob-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.fenn-exchange-root .ob-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.fenn-exchange-root .ob-bar.ask { background: rgba(234, 57, 67, 0.14); }
+.fenn-exchange-root .ob-bar.bid { background: rgba(22, 199, 132, 0.14); }
+.fenn-exchange-root .ob-spread-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 10px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: #0f131c;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.fenn-exchange-root .right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fenn-exchange-root .ticket-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 10px 12px 0;
+}
+.fenn-exchange-root .side-btn {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0f131c;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fenn-exchange-root .side-btn.active.buy {
+  background: var(--green-soft);
+  border-color: var(--green);
+  color: var(--green);
+}
+.fenn-exchange-root .side-btn.active.sell {
+  background: var(--red-soft);
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.fenn-exchange-root .ticket-form {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.fenn-exchange-root .quick-pcts {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  margin-top: 4px;
+}
+.fenn-exchange-root .ticket-summary {
+  background: #0f131c;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+.fenn-exchange-root .summary-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.fenn-exchange-root .btn-buy {
+  width: 100%;
+  padding: 9px;
+  border: none;
+  border-radius: 6px;
+  background: var(--green);
+  color: #062116;
+  font-weight: 800;
+  cursor: pointer;
+}
+.fenn-exchange-root .btn-sell {
+  width: 100%;
+  padding: 9px;
+  border: none;
+  border-radius: 6px;
+  background: var(--red);
+  color: #fff;
+  font-weight: 800;
+  cursor: pointer;
+}
+.fenn-exchange-root .btn-ghost {
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-alt);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fenn-exchange-root .sub-tabs {
+  display: flex;
+  gap: 4px;
+}
+.fenn-exchange-root .sub-tab {
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.fenn-exchange-root .sub-tab.active {
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.35);
+  color: var(--text);
+}
+
+.fenn-exchange-root table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+.fenn-exchange-root th,
+.fenn-exchange-root td {
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(36, 43, 61, 0.65);
+  text-align: left;
+}
+.fenn-exchange-root th {
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+}

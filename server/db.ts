@@ -50,21 +50,21 @@ export interface AppCurrencyMeta {
 }
 
 export const APP_CURRENCIES: readonly AppCurrencyMeta[] = [
-  { code: 'phi', appId: 'financial-algebra', name: 'Phi', symbol: 'φ', initialRatePerFormative: 50 },
-  { code: 'alpha', appId: 'algebra2-practice', name: 'Alpha', symbol: 'α', initialRatePerFormative: 40 },
-  { code: 'delta', appId: 'game-24', name: 'Delta', symbol: 'δ', initialRatePerFormative: 30 },
-  { code: 'zeta', appId: 'set-game', name: 'Zeta', symbol: 'ζ', initialRatePerFormative: 60 },
-  { code: 'omega', appId: 'crossroads-simulator', name: 'Omega', symbol: 'ω', initialRatePerFormative: 50 },
-  { code: 'sigma', appId: 'calculus1-course', name: 'Sigma', symbol: 'σ', initialRatePerFormative: 50 },
+  { code: 'phi', appId: 'financial-algebra', name: 'Delta', symbol: 'Δ', initialRatePerFormative: 50 },
+  { code: 'alpha', appId: 'algebra2-practice', name: 'Delta', symbol: 'Δ', initialRatePerFormative: 50 },
+  { code: 'delta', appId: 'game-24', name: 'Delta', symbol: 'Δ', initialRatePerFormative: 50 },
+  { code: 'zeta', appId: 'set-game', name: 'Delta', symbol: 'Δ', initialRatePerFormative: 50 },
+  { code: 'omega', appId: 'crossroads-simulator', name: 'Delta', symbol: 'Δ', initialRatePerFormative: 50 },
+  { code: 'sigma', appId: 'calculus1-course', name: 'Delta', symbol: 'Δ', initialRatePerFormative: 50 },
 ] as const;
 
 export const CURRENCY_BY_APP: Record<AppId, AppCurrencyMeta> = {
-  'financial-algebra': APP_CURRENCIES[0],
-  'algebra2-practice': APP_CURRENCIES[1],
+  'financial-algebra': APP_CURRENCIES[2],
+  'algebra2-practice': APP_CURRENCIES[2],
   'game-24': APP_CURRENCIES[2],
-  'set-game': APP_CURRENCIES[3],
-  'crossroads-simulator': APP_CURRENCIES[4],
-  'calculus1-course': APP_CURRENCIES[5],
+  'set-game': APP_CURRENCIES[2],
+  'crossroads-simulator': APP_CURRENCIES[2],
+  'calculus1-course': APP_CURRENCIES[2],
 };
 
 export const CURRENCY_BY_CODE: Record<CurrencyCode, AppCurrencyMeta> = {
@@ -92,19 +92,19 @@ export const APP_CATALOG: ReadonlyArray<{
     shortName: 'Financial Algebra',
     description: 'Six-tier career-to-business-owner simulator with paper proofs, 2026 taxes, loans, and quadratic profit modeling.',
     badge: '6 Tiers • 18 Skills',
-    currencyCode: 'phi',
-    currencyName: 'Phi',
-    currencySymbol: 'φ',
+    currencyCode: 'delta',
+    currencyName: 'Delta',
+    currencySymbol: 'Δ',
   },
   {
     id: 'algebra2-practice',
     name: 'Algebra 2 Practice',
     shortName: 'Algebra 2 Practice',
-    description: 'Step-by-step practice in quadratics, exponentials, logarithms, piecewise and rational functions, and systems of equations.',
-    badge: '5 Topics',
-    currencyCode: 'alpha',
-    currencyName: 'Alpha',
-    currencySymbol: 'α',
+    description: '4-module Algebra 2 suite with manipulatives, scaffolded diagnostics, quizzes, practice tests, and trophy certificates.',
+    badge: '4 Modules',
+    currencyCode: 'delta',
+    currencyName: 'Delta',
+    currencySymbol: 'Δ',
   },
   {
     id: 'game-24',
@@ -114,7 +114,7 @@ export const APP_CATALOG: ReadonlyArray<{
     badge: 'Easy • Med • Hard',
     currencyCode: 'delta',
     currencyName: 'Delta',
-    currencySymbol: 'δ',
+    currencySymbol: 'Δ',
   },
   {
     id: 'set-game',
@@ -122,9 +122,9 @@ export const APP_CATALOG: ReadonlyArray<{
     shortName: 'Set',
     description: 'Spot sets of 3 cards where every trait is all the same or all different. Play timed solo boards or live multiplayer rooms.',
     badge: 'Solo & Live Rooms',
-    currencyCode: 'zeta',
-    currencyName: 'Zeta',
-    currencySymbol: 'ζ',
+    currencyCode: 'delta',
+    currencyName: 'Delta',
+    currencySymbol: 'Δ',
   },
   {
     id: 'crossroads-simulator',
@@ -132,9 +132,9 @@ export const APP_CATALOG: ReadonlyArray<{
     shortName: 'Crossroads',
     description: 'Live through a 12-chapter financial journey from age 18 to 30+ aligned with the NGPF Semester Course. Manage paychecks, taxes, banking, credit, insurance, and investing through hands-on decisions.',
     badge: 'Semester Sim',
-    currencyCode: 'omega',
-    currencyName: 'Omega',
-    currencySymbol: 'ω',
+    currencyCode: 'delta',
+    currencyName: 'Delta',
+    currencySymbol: 'Δ',
   },
   {
     id: 'calculus1-course',
@@ -142,9 +142,9 @@ export const APP_CATALOG: ReadonlyArray<{
     shortName: 'Calculus 1',
     description: 'Follow the full Calculus 1 video chapter by chapter with clear concept guides, worked examples, and interactive practice problems.',
     badge: '82 Chapters',
-    currencyCode: 'sigma',
-    currencyName: 'Sigma',
-    currencySymbol: 'σ',
+    currencyCode: 'delta',
+    currencyName: 'Delta',
+    currencySymbol: 'Δ',
   },
 ];
 

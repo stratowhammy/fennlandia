@@ -31,11 +31,13 @@ import {
   TRADEABLE_SYMBOLS,
   advanceSimTick,
   bridgeBankMetalToExchange,
-  buildSyntheticOrderBook,
+  cancelExchangeOrder,
   elmMerchantPay,
   executeSpotTrade,
   getMarketOverview,
   getPrvQuote,
+  getTransparentOrderBook,
+  placeExchangeOrder,
   runDailySettlement,
   stakeOhm,
   submitPrvTransfer,
@@ -658,9 +660,75 @@ export function mountBankingAndSimRoutes(
 
   app.get('/api/sim/orderbook/:symbol', requireAuth, async (req: AuthedReq, res) => {
     const symbol = String(req.params.symbol).toUpperCase();
-    const asset = await db.get<{ current_price: number }>('SELECT current_price FROM sim_assets WHERE symbol = ?', symbol);
-    if (!asset) return res.status(404).json({ error: 'Asset not found.' });
-    return res.json(buildSyntheticOrderBook(Number(asset.current_price), symbol));
+    if (!(TRADEABLE_SYMBOLS as readonly string[]).includes(symbol)) {
+      return res.status(404).json({ error: 'Asset not found.' });
+    }
+    return res.json(await getTransparentOrderBook(db, symbol as TradeableSymbol));
+  });
+
+  app.get('/api/sim/book/:symbol', requireAuth, async (req: AuthedReq, res) => {
+    const symbol = String(req.params.symbol).toUpperCase();
+    if (!(TRADEABLE_SYMBOLS as readonly string[]).includes(symbol)) {
+      return res.status(404).json({ error: 'Asset not found.' });
+    }
+    return res.json(await getTransparentOrderBook(db, symbol as TradeableSymbol));
+  });
+
+  app.post('/api/sim/orders', requireAuth, async (req: AuthedReq, res) => {
+    try {
+      const symbol = String(req.body?.symbol ?? '').toUpperCase() as TradeableSymbol;
+      if (!(TRADEABLE_SYMBOLS as readonly string[]).includes(symbol)) {
+        return res.status(400).json({ error: 'Unsupported security.' });
+      }
+      const side = String(req.body?.side ?? 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+      const type = String(req.body?.type ?? 'LIMIT').toUpperCase() === 'MARKET' ? 'MARKET' : 'LIMIT';
+      const result = await placeExchangeOrder(db, {
+        accountNumber: req.user!.account_number,
+        symbol,
+        side,
+        type,
+        price: req.body?.price !== undefined && req.body?.price !== null ? Number(req.body.price) : undefined,
+        quantity: Number(req.body?.quantity ?? 0),
+        enforceBand: req.body?.enforceBand !== false,
+      });
+      return res.status(201).json(result);
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'Order failed.' });
+    }
+  });
+
+  app.delete('/api/sim/orders/:orderId', requireAuth, async (req: AuthedReq, res) => {
+    try {
+      const result = await cancelExchangeOrder(db, req.user!.account_number, Number(req.params.orderId));
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'Cancel failed.' });
+    }
+  });
+
+  app.get('/api/sim/candles/:symbol/csv', requireAuth, async (req: AuthedReq, res) => {
+    const symbol = String(req.params.symbol).toUpperCase();
+    if (!(TRADEABLE_SYMBOLS as readonly string[]).includes(symbol)) {
+      return res.status(404).json({ error: 'Asset not found.' });
+    }
+    const rows = await db.all<{
+      tick_index: number;
+      day_number: number;
+      open_price: number;
+      high_price: number;
+      low_price: number;
+      close_price: number;
+      sim_volume: number;
+      student_volume: number;
+      created_at: string;
+    }>('SELECT * FROM sim_price_candles WHERE symbol = ? ORDER BY tick_index ASC', symbol);
+    const lines = [
+      'tick_index,day_number,open,high,low,close,sim_volume,student_volume,timestamp',
+      ...rows.map((r) => `${r.tick_index},${r.day_number},${r.open_price},${r.high_price},${r.low_price},${r.close_price},${r.sim_volume},${r.student_volume},${r.created_at}`),
+    ];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="fennlandia-${symbol}-history.csv"`);
+    return res.send(lines.join('\n'));
   });
 
   app.post('/api/sim/trade', requireAuth, async (req: AuthedReq, res) => {

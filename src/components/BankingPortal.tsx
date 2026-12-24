@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  Building2,
   CheckCircle2,
   Landmark,
   Printer,
@@ -74,7 +73,7 @@ export const BankingPortal: React.FC<BankingPortalProps> = ({ user, onBack, defa
   const [verifyResult, setVerifyResult] = useState<BillVerifyResult | null>(null);
 
   // Banker Console state
-  const [activeBankId, setActiveBankId] = useState<string>('');
+  const [activeBankId, setActiveBankId] = useState<string>('bank-national-reserve');
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof apiGetBankOverview>> | null>(null);
   const [mintMetal, setMintMetal] = useState<MetalCurrency>('BRONZE');
   const [mintDenom, setMintDenom] = useState<number>(5);
@@ -117,12 +116,9 @@ export const BankingPortal: React.FC<BankingPortalProps> = ({ user, onBack, defa
     const [bRes, mRes] = await Promise.all([apiListBanks(), apiGetMyBanking()]);
     setBanks(bRes.banks);
     setMyData(mRes);
-    if (!activeBankId) {
-      const firstAllowed =
-        user.role === 'admin'
-          ? bRes.banks.find((b) => b.status === 'ACTIVE')?.id
-          : user.bankerBanks?.[0]?.bankId;
-      if (firstAllowed) setActiveBankId(firstAllowed);
+    const nrb = bRes.banks.find((b) => b.id === 'bank-national-reserve') ?? bRes.banks.find((b) => b.status === 'ACTIVE');
+    if (nrb && activeBankId !== nrb.id) {
+      setActiveBankId(nrb.id);
     }
   };
 
@@ -242,7 +238,7 @@ export const BankingPortal: React.FC<BankingPortalProps> = ({ user, onBack, defa
             </button>
             <div className="flex items-center gap-2">
               <Landmark className="w-5 h-5 text-amber-400" />
-              <span className="font-bold text-sm">Fennlandia National Banking</span>
+              <span className="font-bold text-sm">National Reserve Bank (NRB)</span>
               <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px] font-mono text-emerald-300">
                 #{user.accountNumber}
               </span>
@@ -301,58 +297,30 @@ export const BankingPortal: React.FC<BankingPortalProps> = ({ user, onBack, defa
             <section className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-base font-extrabold text-slate-900">Choose Your Bank</h2>
+                  <h2 className="text-base font-extrabold text-slate-900">National Reserve Bank (NRB)</h2>
                   <p className="text-xs text-slate-600">
-                    Pick a national or classroom bank. Any currencies you earn across your apps are automatically deposited into your account there.
+                    Every app pays out in <strong>Delta (Δ)</strong> directly into your National Reserve Bank account. Supported currencies: <strong>DELTA, BRONZE, SILVER, GOLD, ELM, OHM, PRV</strong>.
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectBank('bank-national-reserve')}
+                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+                >
+                  Sync Delta Wallet to Bank
+                </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {banks.filter((b) => b.status === 'ACTIVE').map((b) => {
-                  const isPrimary = myData?.primaryBankId === b.id;
-                  const enabledList = b.currencies.filter((c) => c.enabled).map((c) => c.currencyCode);
-                  return (
-                    <div
-                      key={b.id}
-                      className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
-                        isPrimary ? 'border-indigo-500 bg-indigo-50/40' : 'border-slate-200 bg-white'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
-                            <Building2 className="w-4 h-4 text-indigo-600" /> {b.name}
-                          </span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                            {b.shortCode}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-1">
-                          Reserve ratio: up to {b.reserveMultiplier}:1 • {b.isNational ? 'National Bank' : 'Classroom Bank'}
-                        </div>
-                        <div className="flex flex-wrap gap-1 mt-2">
-                          {enabledList.map((code) => (
-                            <span key={code} className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">
-                              {code}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectBank(b.id)}
-                        className={`w-full py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                          isPrimary
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-900 hover:bg-slate-800 text-white'
-                        }`}
-                      >
-                        {isPrimary ? 'Primary Bank Selected' : 'Select as My Bank'}
-                      </button>
+              {banks.filter((b) => b.id === 'bank-national-reserve').map((b) => (
+                <div key={b.id} className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                  {b.reserves.map((r) => (
+                    <div key={r.metal} className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-0.5">
+                      <div className="font-extrabold text-slate-900">{r.metal}-Backed Bills</div>
+                      <div>Live Spot Price: <strong className="font-mono text-indigo-700">Δ{Number(r.deltaUnitPrice ?? 0).toFixed(2)}</strong> / coin</div>
+                      <div>Vault Coins: <strong>{r.verifiedCoinCount}</strong> • Leverage: {r.reserveMultiplier}:1</div>
                     </div>
-                  );
-                })}
-              </div>
+                  ))}
+                </div>
+              ))}
             </section>
 
             <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -466,8 +434,10 @@ export const BankingPortal: React.FC<BankingPortalProps> = ({ user, onBack, defa
                 {verifyResult.found && (
                   <div className="text-xs space-y-0.5">
                     <div>Stamped Value: <strong>{verifyResult.valueLabel}</strong></div>
-                    <div>Current Bank: <strong>{verifyResult.currentBankName}</strong></div>
-                    <div>Originally Issued By: <strong>{verifyResult.issuingBankName}</strong></div>
+                    {verifyResult.deltaValue !== undefined && (
+                      <div>Live Exchange Value: <strong className="font-mono text-indigo-800">Δ{Number(verifyResult.deltaValue).toFixed(2)}</strong> (Δ{Number(verifyResult.deltaUnitPrice ?? 0).toFixed(2)} per coin)</div>
+                    )}
+                    <div>Issuing Bank: <strong>{verifyResult.issuingBankName}</strong></div>
                   </div>
                 )}
               </div>
@@ -481,17 +451,9 @@ export const BankingPortal: React.FC<BankingPortalProps> = ({ user, onBack, defa
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-2xl p-4">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-slate-600">Operating Bank:</span>
-                <select
-                  value={activeBankId}
-                  onChange={(e) => setActiveBankId(e.target.value)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-bold"
-                >
-                  {allowedBankerBanks.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.shortCode})
-                    </option>
-                  ))}
-                </select>
+                <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm font-extrabold text-amber-900">
+                  {allowedBankerBanks[0]?.name ?? 'National Reserve Bank'} ({allowedBankerBanks[0]?.shortCode ?? 'NRB'})
+                </span>
               </div>
               <div className="text-xs text-slate-500">
                 Reminder: Physical coins never leave the vault — only paper bills representing coinage are withdrawn.

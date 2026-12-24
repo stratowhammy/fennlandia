@@ -215,25 +215,16 @@ describe('Full-Stack Zero-PII Platform API (Express + SQLite)', () => {
     });
     const sToken = sLogin.json.token as string;
 
-    // Earn Zeta from solo Set game (competitive scoring: base + remaining seconds)
+    // Earn Delta from solo Set game (competitive scoring: base + remaining seconds)
     const soloRes = await req('/api/set/solo/score', {
       method: 'POST',
       token: sToken,
       body: { secondsRemaining: 50, setsInBoard: 1 },
     });
     expect(soloRes.status).toBe(200);
-    expect((soloRes.json.wallets as Record<string, number>).zeta).toBeGreaterThanOrEqual(60);
+    expect((soloRes.json.wallets as Record<string, number>).delta).toBeGreaterThanOrEqual(60);
 
-    // Exchange 12 Zeta -> Phi at live rate
-    const exRes = await req('/api/market/exchange', {
-      method: 'POST',
-      token: sToken,
-      body: { fromCurrency: 'zeta', toCurrency: 'phi', amount: 12 },
-    });
-    expect(exRes.status).toBe(200);
-    expect((exRes.json.wallets as Record<string, number>).phi).toBeGreaterThan(0);
-
-    // Admin opens Formative EC auction; student bids in Zeta; Admin settles
+    // Admin opens Formative EC auction; student bids in Delta; Admin settles
     const aucRes = await req('/api/market/auctions', {
       method: 'POST',
       token: adminToken,
@@ -245,7 +236,7 @@ describe('Full-Stack Zero-PII Platform API (Express + SQLite)', () => {
     const bidRes = await req(`/api/market/auctions/${auctionId}/bid`, {
       method: 'POST',
       token: sToken,
-      body: { currencyCode: 'zeta', amount: 40 },
+      body: { currencyCode: 'delta', amount: 40 },
     });
     expect(bidRes.status).toBe(201);
 
@@ -256,18 +247,18 @@ describe('Full-Stack Zero-PII Platform API (Express + SQLite)', () => {
     expect(settleRes.status).toBe(200);
     expect(settleRes.json.winner).toBe(student.accountNumber);
 
-    // Student sells 1 held Formative EC for Alpha -> market multiplier must dip slightly!
+    // Student sells 1 held Formative EC for Delta -> market multiplier must dip slightly!
     const beforeMkt = await req('/api/market/overview', { token: sToken });
     const multBefore = (beforeMkt.json.ecMarket as { formative: { marketMultiplier: number } }).formative.marketMultiplier;
 
     const sellRes = await req('/api/market/ec/sell', {
       method: 'POST',
       token: sToken,
-      body: { ecType: 'formative', quantity: 1, receiveCurrency: 'alpha' },
+      body: { ecType: 'formative', quantity: 1, receiveCurrency: 'delta' },
     });
     expect(sellRes.status).toBe(200);
     expect(sellRes.json.newMarketMultiplier as number).toBeLessThan(multBefore);
-    expect((sellRes.json.wallets as Record<string, number>).alpha).toBeGreaterThan(0);
+    expect((sellRes.json.wallets as Record<string, number>).delta).toBeGreaterThan(0);
 
     // Configurable EC caps (default 100 / 20 -> update to 150 / 30)
     const capRes = await req(`/api/accounts/${student.accountNumber}/ec-caps`, {

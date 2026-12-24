@@ -4,18 +4,26 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import QRCode from 'qrcode';
 import { ALL_CURRENCY_CODES } from './db';
 import { asDbClient, type DbClient } from './dbAdapter';
-import { MARKET_CURRENCIES, METAL_CURRENCIES, type MetalCurrency } from './bankingSchema';
+import {
+  GAME_CURRENCIES,
+  MARKET_CURRENCIES,
+  METAL_CURRENCIES,
+  NATIONAL_RESERVE_BANK_ID,
+  type MetalCurrency,
+} from './bankingSchema';
 import type { DatabaseSync } from 'node:sqlite';
 
 Decimal.set({ rounding: Decimal.ROUND_HALF_UP });
 
-export { METAL_CURRENCIES, MARKET_CURRENCIES, type MetalCurrency };
+export {
+  GAME_CURRENCIES,
+  MARKET_CURRENCIES,
+  METAL_CURRENCIES,
+  NATIONAL_RESERVE_BANK_ID,
+  type MetalCurrency,
+};
 
-export const ALL_BANK_CURRENCIES: readonly string[] = [
-  ...METAL_CURRENCIES,
-  ...MARKET_CURRENCIES,
-  ...ALL_CURRENCY_CODES,
-];
+export const ALL_BANK_CURRENCIES: readonly string[] = [...GAME_CURRENCIES];
 
 export const MAX_CUSTOM_ACTIVE_BANKS = 6;
 
@@ -92,6 +100,8 @@ export interface MetalReserveStatus {
   remainingMintableValue: number;
   remainingMintableSheetsAt1: number;
   underReserved: boolean;
+  deltaUnitPrice: number;
+  outstandingDeltaValue: number;
 }
 
 function round4(val: Decimal | number | string): number {
@@ -329,6 +339,8 @@ export async function getMetalReserveStatus(
     }
   }
 
+  const priceRow = await db.get<{ current_price: number }>('SELECT current_price FROM sim_assets WHERE symbol = ?', metal);
+  const deltaUnitPrice = Number(priceRow?.current_price ?? (metal === 'GOLD' ? 100 : metal === 'SILVER' ? 10 : 1));
   const remainingMintableValue = Math.max(0, maxIssuableValue - outstandingValue);
   return {
     metal,
@@ -347,6 +359,8 @@ export async function getMetalReserveStatus(
     remainingMintableValue,
     remainingMintableSheetsAt1: Math.floor(remainingMintableValue / 8),
     underReserved: outstandingValue > maxIssuableValue,
+    deltaUnitPrice,
+    outstandingDeltaValue: round4(new Decimal(outstandingValue).mul(deltaUnitPrice)),
   };
 }
 
@@ -1411,6 +1425,9 @@ export async function verifyPublicSerial(
   }
   const curBank = await db.get<{ name: string }>('SELECT name FROM banks WHERE id = ?', bill.current_bank_id);
   const issBank = await db.get<{ name: string }>('SELECT name FROM banks WHERE id = ?', bill.issuing_bank_id);
+  const priceRow = await db.get<{ current_price: number }>('SELECT current_price FROM sim_assets WHERE symbol = ?', bill.metal);
+  const deltaUnitPrice = Number(priceRow?.current_price ?? (bill.metal === 'GOLD' ? 100 : bill.metal === 'SILVER' ? 10 : 1));
+  const deltaValue = round4(new Decimal(bill.denomination).mul(deltaUnitPrice));
   return {
     found: true,
     publicSerial: serial,
@@ -1419,57 +1436,88 @@ export async function verifyPublicSerial(
     metal: bill.metal,
     denomination: Number(bill.denomination),
     valueLabel: `${bill.denomination} ${bill.metal}`,
-    currentBankName: curBank?.name ?? 'Unknown Bank',
-    issuingBankName: issBank?.name ?? 'Unknown Bank',
+    deltaUnitPrice,
+    deltaValue,
+    currentBankName: curBank?.name ?? 'National Reserve Bank',
+    issuingBankName: issBank?.name ?? 'National Reserve Bank',
     issuedAt: bill.created_at,
     lastStatusChangedAt: bill.last_status_changed_at,
   };
 }
 
 /**
- * Syncs newly earned app currency into the user's chosen Primary Bank account.
+ * Keeps a user's unified Delta (Δ) balance synchronized across
+ * National Reserve Bank (bank_accounts) and the Exchange (sim_user_balances).
  */
-export async function syncAppCurrencyDepositToPrimaryBank(
+export async function syncDeltaWithBankAndExchange(
   dbOrClient: DbClient | DatabaseSync,
   accountNumber: string,
-  currencyCode: string,
-  deltaAmount: number,
+  deltaChange: number,
   reason: string
 ): Promise<void> {
-  if (!deltaAmount || deltaAmount <= 0) return;
+  if (!deltaChange || !Number.isFinite(deltaChange)) return;
   const db = asDbClient(dbOrClient);
-  const user = await db.get<{ primary_bank_id: string | null }>(
-    'SELECT primary_bank_id FROM users WHERE account_number = ?',
-    accountNumber
-  );
-  if (!user?.primary_bank_id) return;
-  const enabled = await isCurrencyEnabledForBank(db, user.primary_bank_id, currencyCode);
-  if (!enabled) return;
-
   const now = new Date().toISOString();
-  const acc = await ensureBankAccount(db, user.primary_bank_id, accountNumber, currencyCode);
-  const nextBal = round4(new Decimal(acc.balance).plus(deltaAmount));
-  await db.run(
-    'UPDATE bank_accounts SET balance = ?, updated_at = ? WHERE id = ?',
-    nextBal,
-    now,
-    acc.id
-  );
+
+  // 1. Update National Reserve Bank DELTA account
+  const acc = await ensureBankAccount(db, NATIONAL_RESERVE_BANK_ID, accountNumber, 'DELTA');
+  const nextBank = Math.max(0, round4(new Decimal(acc.balance).plus(deltaChange)));
+  await db.run('UPDATE bank_accounts SET balance = ?, updated_at = ? WHERE id = ?', nextBank, now, acc.id);
   await db.run(
     `INSERT INTO bank_ledger_entries (id, bank_id, bank_account_id, account_number, currency_code, entry_type, amount_delta, balance_after, reference_type, reference_id, actor_account_number, note, created_at)
-     VALUES (?, ?, ?, ?, ?, 'APP_EARNING_DEPOSIT', ?, ?, 'APP_WALLET', ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, 'DELTA', ?, ?, ?, 'APP_DELTA', ?, ?, ?, ?)`,
     `led-${crypto.randomUUID()}`,
-    user.primary_bank_id,
+    NATIONAL_RESERVE_BANK_ID,
     acc.id,
     accountNumber,
-    currencyCode,
-    round4(deltaAmount),
-    nextBal,
-    `earn-${Date.now()}`,
+    deltaChange >= 0 ? 'APP_EARNING_DEPOSIT' : 'APP_SPEND',
+    round4(deltaChange),
+    nextBank,
+    `delta-${Date.now()}`,
     accountNumber,
     reason,
     now
   );
+
+  // 2. Mirror DELTA balance on the Exchange trading wallet
+  const existing = await db.get<{ balance: number }>(
+    "SELECT balance FROM sim_user_balances WHERE account_number = ? AND symbol = 'DELTA'",
+    accountNumber
+  );
+  if (!existing) {
+    await db.run(
+      `INSERT INTO sim_user_balances (account_number, symbol, balance, staked_balance, escrowed_balance, updated_at)
+       VALUES (?, 'DELTA', ?, 0, 0, ?)
+       ON CONFLICT (account_number, symbol) DO UPDATE SET balance = ?, updated_at = ?`,
+      accountNumber,
+      Math.max(0, round4(deltaChange)),
+      now,
+      Math.max(0, round4(deltaChange)),
+      now
+    );
+  } else {
+    const nextSim = Math.max(0, round4(new Decimal(existing.balance).plus(deltaChange)));
+    await db.run(
+      "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+      nextSim,
+      now,
+      accountNumber
+    );
+  }
+}
+
+/**
+ * Syncs newly earned app currency into the user's National Reserve Bank account (always normalized to DELTA).
+ */
+export async function syncAppCurrencyDepositToPrimaryBank(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string,
+  _currencyCode: string,
+  deltaAmount: number,
+  reason: string
+): Promise<void> {
+  if (!deltaAmount || deltaAmount <= 0) return;
+  await syncDeltaWithBankAndExchange(dbOrClient, accountNumber, deltaAmount, reason);
 }
 
 export async function selectUserPrimaryBank(

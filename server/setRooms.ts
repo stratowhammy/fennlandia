@@ -112,11 +112,11 @@ export function createSetRoomManager(dbOrClient: DbClient | DatabaseSync): SetRo
       const now = new Date().toISOString();
       for (const winner of room.winnerAccountNumbers) {
         await awardTrophy(db, winner, 1);
-        await creditWallet(db, winner, 'zeta', trophyBonus);
+        await creditWallet(db, winner, 'delta', trophyBonus);
         await db.run('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?', trophyBonus, winner);
         await db.run(
           `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-           VALUES (?, ?, 'set-game', 'set_multi_trophy', 'zeta', ?, ?, ?)`,
+           VALUES (?, ?, 'set-game', 'set_multi_trophy', 'delta', ?, ?, ?)`,
           `pt-${crypto.randomBytes(6).toString('hex')}`,
           winner,
           trophyBonus,
@@ -282,18 +282,18 @@ export function createSetRoomManager(dbOrClient: DbClient | DatabaseSync): SetRo
       const zetaPerSet = await getPointRuleValue('set_multi_set', 15);
       room.players[accountNumber].setsFound += 1;
       room.players[accountNumber].zetaEarned += zetaPerSet;
-      await creditWallet(db, accountNumber, 'zeta', zetaPerSet);
+      await creditWallet(db, accountNumber, 'delta', zetaPerSet);
       await db.run('UPDATE users SET platform_points = platform_points + ? WHERE account_number = ?', zetaPerSet, accountNumber);
       await db.run(
         `INSERT INTO point_transactions (id, account_number, app_id, rule_key, currency_code, delta_points, reason, created_at)
-         VALUES (?, ?, 'set-game', 'set_multi_set', 'zeta', ?, ?, ?)`,
+         VALUES (?, ?, 'set-game', 'set_multi_set', 'delta', ?, ?, ?)`,
         `pt-${crypto.randomBytes(6).toString('hex')}`,
         accountNumber,
         zetaPerSet,
         `Found a set in "${room.name}"`,
         new Date().toISOString()
       );
-      room.lastEvent = `#${accountNumber} claimed a set! (+ζ${zetaPerSet})`;
+      room.lastEvent = `#${accountNumber} claimed a set! (+Δ${zetaPerSet})`;
 
       if (replenished.gameOver) {
         await finishRoom(room, 'Deck finished and no more sets remain!');

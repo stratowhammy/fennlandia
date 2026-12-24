@@ -157,13 +157,13 @@ export function mountAlgebra2Suite(mountContainer, options = {}) {
   };
 
   function pointsSymbol() {
-    return mode === 'platform' ? 'α' : '⭐';
+    return mode === 'platform' ? 'Δ' : '⭐';
   }
   function formatPointsPill(pts) {
-    return mode === 'platform' ? `α${pts} pts` : `⭐ ${pts} pts`;
+    return mode === 'platform' ? `Δ${pts} pts` : `⭐ ${pts} pts`;
   }
   function formatPointsAwardToast(delta) {
-    return mode === 'platform' ? `α+${delta} Alpha earned!` : `⭐ +${delta} points earned!`;
+    return mode === 'platform' ? `Δ+${delta} Delta earned!` : `⭐ +${delta} points earned!`;
   }
 
   // Render isolated wrapper, modal, and toast inside mountContainer

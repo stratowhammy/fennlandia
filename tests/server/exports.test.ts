@@ -155,7 +155,7 @@ describe('Granular JSON Backup Exports (Student, Teacher, Admin)', () => {
     await jsonReq(baseUrl, '/api/store/redeem/item-music-pass', {
       method: 'POST',
       token: student1Token,
-      body: { currencyCode: 'phi' },
+      body: { currencyCode: 'delta' },
     });
 
     // Place a student bid + an AUTO-BOT bid directly in DB for the starter auction
@@ -218,8 +218,7 @@ describe('Granular JSON Backup Exports (Student, Teacher, Admin)', () => {
     expect(payload.data.accounts).toHaveLength(1);
     const acct = payload.data.accounts[0];
     expect(acct.profile.accountNumber).toBe(student1Account);
-    expect(acct.wallets.sigma).toBe(20);
-    expect(acct.wallets.phi).toBe(50); // 100 earned - 50 store item
+    expect(acct.wallets.delta).toBe(70); // 20 calc1 + 100 FA earned - 50 store item
     expect(acct.extraCreditHoldings).toEqual({
       formativeHeld: 3,
       summativeHeld: 1,

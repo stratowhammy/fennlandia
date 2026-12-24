@@ -3,6 +3,401 @@ import Decimal from 'decimal.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { asDbClient, type DbClient } from './dbAdapter';
 import { ensureBankAccount, isMetalCurrency } from './banking';
+import { SimpleOrderBook, type BookOrder, type OrderBookAssetConfig } from './orderBook';
+
+const BOOK_CONFIGS: Record<TradeableSymbol, OrderBookAssetConfig> = {
+  GOLD: { symbol: 'GOLD', pair: 'GOLD/DELTA', pricePrecision: 0.01, qtyPrecision: 0.1, baseOrderQty: 2 },
+  SILVER: { symbol: 'SILVER', pair: 'SILVER/DELTA', pricePrecision: 0.01, qtyPrecision: 0.5, baseOrderQty: 15 },
+  BRONZE: { symbol: 'BRONZE', pair: 'BRONZE/DELTA', pricePrecision: 0.01, qtyPrecision: 1, baseOrderQty: 60 },
+  ELM: { symbol: 'ELM', pair: 'ELM/DELTA', pricePrecision: 0.01, qtyPrecision: 1, baseOrderQty: 100 },
+  OHM: { symbol: 'OHM', pair: 'OHM/DELTA', pricePrecision: 0.01, qtyPrecision: 0.5, baseOrderQty: 20 },
+  PRV: { symbol: 'PRV', pair: 'PRV/DELTA', pricePrecision: 0.01, qtyPrecision: 0.2, baseOrderQty: 5 },
+};
+
+const orderBooksCache = new Map<TradeableSymbol, { priceRef: number; book: SimpleOrderBook }>();
+
+async function loadOrderBook(db: DbClient, symbol: TradeableSymbol): Promise<SimpleOrderBook> {
+  const asset = await db.get<SimAssetRow>('SELECT * FROM sim_assets WHERE symbol = ?', symbol);
+  const price = Number(asset?.current_price ?? 1);
+  const maxRow = await db.get<{ m: number | null }>('SELECT MAX(numeric_order_id) AS m FROM sim_open_orders');
+  const cfg = BOOK_CONFIGS[symbol];
+  const book = new SimpleOrderBook(cfg, { orderCounter: Number(maxRow?.m ?? 0) });
+
+  const openRows = await db.all<{
+    numeric_order_id: number;
+    symbol: string;
+    owner_account: string;
+    side: 'BUY' | 'SELL';
+    price: number;
+    quantity: number;
+    filled_quantity: number;
+    remaining: number;
+    status: 'OPEN' | 'PARTIALLY_FILLED';
+    created_at: string;
+    updated_at: string;
+  }>(
+    "SELECT * FROM sim_open_orders WHERE symbol = ? AND status IN ('OPEN', 'PARTIALLY_FILLED') ORDER BY numeric_order_id ASC",
+    symbol
+  );
+
+  const mapped: BookOrder[] = openRows.map((r) => ({
+    orderId: Number(r.numeric_order_id),
+    clientOrderId: `OPX-${r.symbol}-${r.numeric_order_id}`,
+    symbol: r.symbol,
+    pair: cfg.pair,
+    ownerId: r.owner_account,
+    side: r.side,
+    type: 'LIMIT',
+    timeInForce: 'GTC',
+    price: Number(r.price),
+    quantity: Number(r.quantity),
+    filledQuantity: Number(r.filled_quantity),
+    remaining: Number(r.remaining),
+    status: r.status,
+    createdAt: Date.parse(r.created_at) || Date.now(),
+    updatedAt: Date.parse(r.updated_at) || Date.now(),
+  }));
+
+  book.loadRestingOrders(mapped);
+  book.refreshMarketMakerBand(price, 'MARKET_MAKER');
+  orderBooksCache.set(symbol, { priceRef: price, book });
+  return book;
+}
+
+export async function getTransparentOrderBook(
+  dbOrClient: DbClient | DatabaseSync,
+  symbol: TradeableSymbol
+) {
+  const db = asDbClient(dbOrClient);
+  const asset = await db.get<SimAssetRow>('SELECT * FROM sim_assets WHERE symbol = ?', symbol);
+  const price = Number(asset?.current_price ?? 1);
+  const book = await loadOrderBook(db, symbol);
+  return book.getTransparentBook(price);
+}
+
+export async function placeExchangeOrder(
+  dbOrClient: DbClient | DatabaseSync,
+  params: {
+    accountNumber: string;
+    symbol: TradeableSymbol;
+    side: 'BUY' | 'SELL';
+    type: 'LIMIT' | 'MARKET';
+    price?: number;
+    quantity: number;
+    enforceBand?: boolean;
+  }
+) {
+  const db = asDbClient(dbOrClient);
+  const qty = new Decimal(params.quantity);
+  if (qty.lte(0)) throw new Error('Order quantity must be positive.');
+
+  const cfg = await db.get<SimConfigRow>("SELECT * FROM sim_config WHERE id = 'main'");
+  const asset = await db.get<SimAssetRow>('SELECT * FROM sim_assets WHERE symbol = ?', params.symbol);
+  if (!cfg || !asset) throw new Error('Security not found.');
+
+  const refPrice = Number(asset.current_price);
+  const isMetal = asset.asset_class === 'metal';
+  let protocolFeeRate = new Decimal(0);
+  if (params.symbol === 'OHM') protocolFeeRate = new Decimal(0.01);
+  else if (params.symbol === 'PRV') protocolFeeRate = new Decimal(0.01 + 0.03 * Number(cfg.traffic_t));
+
+  // Verify user has sufficient funds up-front (incl. 1% DELTA entry tax on digital BUYs)
+  const estPrice = params.type === 'LIMIT' && params.price ? new Decimal(params.price) : new Decimal(refPrice * 1.05);
+  const estGross = qty.mul(estPrice);
+  const estTax = !isMetal && params.side === 'BUY' ? estGross.mul(0.01) : new Decimal(0);
+  const deltaBal = await ensureSimUserBalance(db, params.accountNumber, 'DELTA');
+  const assetBal = await ensureSimUserBalance(db, params.accountNumber, params.symbol);
+
+  if (params.side === 'BUY') {
+    const reqDelta = params.type === 'LIMIT' ? qty.mul(params.price ?? refPrice).mul(isMetal ? 1 : 1.01) : qty.mul(refPrice).mul(isMetal ? 1 : 1.01);
+    if (new Decimal(deltaBal.balance).lt(reqDelta.minus(0.0001))) {
+      throw new Error(`Insufficient Δ balance (need ~Δ${round4(reqDelta)}, have Δ${deltaBal.balance}).`);
+    }
+  } else {
+    if (new Decimal(assetBal.balance).lt(qty)) {
+      throw new Error(`Insufficient ${params.symbol} balance (need ${round4(qty)}, have ${assetBal.balance}).`);
+    }
+  }
+
+  const book = await loadOrderBook(db, params.symbol);
+  const placed = book.placeOrder({
+    ownerId: params.accountNumber,
+    side: params.side,
+    type: params.type,
+    price: params.price ?? refPrice,
+    quantity: qty.toNumber(),
+    referencePrice: refPrice,
+    enforceBand: params.enforceBand !== false,
+  });
+
+  if (!placed.accepted) {
+    throw new Error(placed.message);
+  }
+
+  const now = new Date().toISOString();
+  let lastExecPrice = refPrice;
+  let totalFilled = new Decimal(0);
+  let totalGross = new Decimal(0);
+  let totalTax = new Decimal(0);
+  let totalFee = new Decimal(0);
+
+  await db.transaction(async (tx) => {
+    // 1. Settle every fill against buyer/seller & treasuries
+    for (const tr of placed.trades) {
+      lastExecPrice = tr.price;
+      const fQty = new Decimal(tr.quantity);
+      const gross = fQty.mul(tr.price);
+      const entryTax = !isMetal ? gross.mul(0.01) : new Decimal(0);
+      const protoFee = fQty.mul(protocolFeeRate);
+
+      totalFilled = totalFilled.plus(fQty);
+      totalGross = totalGross.plus(gross);
+      totalFee = totalFee.plus(protoFee);
+
+      if (params.side === 'BUY') {
+        totalTax = totalTax.plus(entryTax);
+        const buyerDelta = await ensureSimUserBalance(tx, params.accountNumber, 'DELTA');
+        const buyerAsset = await ensureSimUserBalance(tx, params.accountNumber, params.symbol);
+        const debitDelta = gross.plus(entryTax);
+        await tx.run(
+          "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+          round4(Decimal.max(0, new Decimal(buyerDelta.balance).minus(debitDelta))),
+          now,
+          params.accountNumber
+        );
+        await tx.run(
+          'UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
+          round4(new Decimal(buyerAsset.balance).plus(fQty.minus(protoFee))),
+          now,
+          params.accountNumber,
+          params.symbol
+        );
+        if (tr.sellerId !== 'MARKET_MAKER' && tr.sellerId !== params.accountNumber) {
+          const sellerDelta = await ensureSimUserBalance(tx, tr.sellerId, 'DELTA');
+          const sellerAsset = await ensureSimUserBalance(tx, tr.sellerId, params.symbol);
+          await tx.run(
+            "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+            round4(new Decimal(sellerDelta.balance).plus(gross)),
+            now,
+            tr.sellerId
+          );
+          await tx.run(
+            'UPDATE sim_user_balances SET escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
+            round4(Decimal.max(0, new Decimal(sellerAsset.escrowedBalance).minus(fQty))),
+            now,
+            tr.sellerId,
+            params.symbol
+          );
+        }
+      } else {
+        const sellerAsset = await ensureSimUserBalance(tx, params.accountNumber, params.symbol);
+        const sellerDelta = await ensureSimUserBalance(tx, params.accountNumber, 'DELTA');
+        const netProceeds = fQty.minus(protoFee).mul(tr.price);
+        await tx.run(
+          'UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
+          round4(Decimal.max(0, new Decimal(sellerAsset.balance).minus(fQty))),
+          now,
+          params.accountNumber,
+          params.symbol
+        );
+        await tx.run(
+          "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+          round4(new Decimal(sellerDelta.balance).plus(netProceeds)),
+          now,
+          params.accountNumber
+        );
+        if (tr.buyerId !== 'MARKET_MAKER' && tr.buyerId !== params.accountNumber) {
+          const buyerDelta = await ensureSimUserBalance(tx, tr.buyerId, 'DELTA');
+          const buyerAsset = await ensureSimUserBalance(tx, tr.buyerId, params.symbol);
+          await tx.run(
+            "UPDATE sim_user_balances SET escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+            round4(Decimal.max(0, new Decimal(buyerDelta.escrowedBalance).minus(gross.plus(entryTax)))),
+            now,
+            tr.buyerId
+          );
+          await tx.run(
+            'UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
+            round4(new Decimal(buyerAsset.balance).plus(fQty)),
+            now,
+            tr.buyerId,
+            params.symbol
+          );
+        }
+      }
+
+      if (params.side === 'BUY' && entryTax.gt(0)) {
+        await tx.run(
+          "UPDATE sim_treasuries SET balance = balance + ?, updated_at = ? WHERE account_key = 'SYSTEM_DELTA_TAX_TREASURY'",
+          round4(entryTax),
+          now
+        );
+      }
+      if (protoFee.gt(0)) {
+        const target = params.symbol === 'OHM' ? 'OHM_MAIN_WALLET' : 'PRV_MARKET_MAKER_TREASURY';
+        await tx.run(
+          'UPDATE sim_treasuries SET balance = balance + ?, updated_at = ? WHERE account_key = ?',
+          round4(protoFee),
+          now,
+          target
+        );
+      }
+
+      await tx.run(
+        `INSERT INTO sim_trades (id, account_number, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, is_private, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `trd-${crypto.randomUUID()}`,
+        params.accountNumber,
+        params.symbol,
+        params.side.toLowerCase(),
+        round4(fQty),
+        round4(tr.price),
+        round4(gross),
+        round4(params.side === 'BUY' ? entryTax : 0),
+        round4(protoFee),
+        params.symbol,
+        params.symbol === 'PRV' ? 1 : 0,
+        now
+      );
+    }
+
+    // 2. Update touched student maker orders in DB
+    for (const m of placed.touchedMakers) {
+      if (m.ownerId === 'MARKET_MAKER') continue;
+      await tx.run(
+        'UPDATE sim_open_orders SET filled_quantity = ?, remaining = ?, status = ?, updated_at = ? WHERE numeric_order_id = ? AND symbol = ?',
+        round4(m.filledQuantity),
+        round4(m.remaining),
+        m.status,
+        now,
+        m.orderId,
+        params.symbol
+      );
+    }
+
+    // 3. Persist resting GTC limit order remainder & escrow its funds
+    if (placed.order.type === 'LIMIT' && (placed.order.status === 'OPEN' || placed.order.status === 'PARTIALLY_FILLED') && placed.order.remaining > 0) {
+      const rem = new Decimal(placed.order.remaining);
+      const resDelta = params.side === 'BUY' ? round4(rem.mul(placed.order.price).mul(isMetal ? 1 : 1.01)) : 0;
+      const resAsset = params.side === 'SELL' ? round4(rem) : 0;
+      if (params.side === 'BUY' && resDelta > 0) {
+        const b = await ensureSimUserBalance(tx, params.accountNumber, 'DELTA');
+        await tx.run(
+          "UPDATE sim_user_balances SET balance = ?, escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+          round4(Decimal.max(0, new Decimal(b.balance).minus(resDelta))),
+          round4(new Decimal(b.escrowedBalance).plus(resDelta)),
+          now,
+          params.accountNumber
+        );
+      } else if (params.side === 'SELL' && resAsset > 0) {
+        const b = await ensureSimUserBalance(tx, params.accountNumber, params.symbol);
+        await tx.run(
+          'UPDATE sim_user_balances SET balance = ?, escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
+          round4(Decimal.max(0, new Decimal(b.balance).minus(resAsset))),
+          round4(new Decimal(b.escrowedBalance).plus(resAsset)),
+          now,
+          params.accountNumber,
+          params.symbol
+        );
+      }
+      await tx.run(
+        `INSERT INTO sim_open_orders (id, numeric_order_id, symbol, owner_account, side, price, quantity, filled_quantity, remaining, reserved_delta, reserved_asset, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `ord-${crypto.randomUUID()}`,
+        placed.order.orderId,
+        params.symbol,
+        params.accountNumber,
+        params.side,
+        placed.order.price,
+        placed.order.quantity,
+        placed.order.filledQuantity,
+        placed.order.remaining,
+        resDelta,
+        resAsset,
+        placed.order.status,
+        now,
+        now
+      );
+    }
+
+    // 4. Update live asset price & student flow if any fills occurred
+    if (totalFilled.gt(0)) {
+      await tx.run(
+        `UPDATE sim_assets
+         SET prev_price = current_price,
+             current_price = ?,
+             last_student_buy = last_student_buy + ?,
+             last_student_sell = last_student_sell + ?,
+             updated_at = ?
+         WHERE symbol = ?`,
+        round4(lastExecPrice),
+        params.side === 'BUY' ? round4(totalFilled) : 0,
+        params.side === 'SELL' ? round4(totalFilled) : 0,
+        now,
+        params.symbol
+      );
+    }
+
+    void estTax;
+  });
+
+  return {
+    order: placed.order,
+    filledQuantity: round4(totalFilled),
+    grossDelta: round4(totalGross),
+    entryTaxDelta: round4(totalTax),
+    protocolFeeAmount: round4(totalFee),
+    lastPrice: round4(lastExecPrice),
+    fills: placed.trades.length,
+  };
+}
+
+export async function cancelExchangeOrder(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string,
+  numericOrderId: number
+) {
+  const db = asDbClient(dbOrClient);
+  const ord = await db.get<{
+    id: string;
+    symbol: string;
+    owner_account: string;
+    side: 'BUY' | 'SELL';
+    reserved_delta: number;
+    reserved_asset: number;
+    status: string;
+  }>('SELECT * FROM sim_open_orders WHERE numeric_order_id = ? AND owner_account = ?', numericOrderId, accountNumber);
+  if (!ord) throw new Error('Open order not found.');
+  if (ord.status !== 'OPEN' && ord.status !== 'PARTIALLY_FILLED') {
+    throw new Error('Order is already closed.');
+  }
+
+  const now = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    await tx.run("UPDATE sim_open_orders SET status = 'CANCELLED', remaining = 0, updated_at = ? WHERE id = ?", now, ord.id);
+    if (Number(ord.reserved_delta) > 0) {
+      const b = await ensureSimUserBalance(tx, accountNumber, 'DELTA');
+      await tx.run(
+        "UPDATE sim_user_balances SET balance = ?, escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+        round4(new Decimal(b.balance).plus(ord.reserved_delta)),
+        round4(Decimal.max(0, new Decimal(b.escrowedBalance).minus(ord.reserved_delta))),
+        now,
+        accountNumber
+      );
+    }
+    if (Number(ord.reserved_asset) > 0) {
+      const b = await ensureSimUserBalance(tx, accountNumber, ord.symbol);
+      await tx.run(
+        'UPDATE sim_user_balances SET balance = ?, escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
+        round4(new Decimal(b.balance).plus(ord.reserved_asset)),
+        round4(Decimal.max(0, new Decimal(b.escrowedBalance).minus(ord.reserved_asset))),
+        now,
+        accountNumber,
+        ord.symbol
+      );
+    }
+  });
+  return { ok: true, cancelledOrderId: numericOrderId };
+}
 
 Decimal.set({ rounding: Decimal.ROUND_HALF_UP });
 
@@ -1083,6 +1478,8 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
   const balances: Record<string, { balance: number; stakedBalance: number; escrowedBalance: number }> = {};
   let prvQueue: Array<Record<string, unknown>> = [];
   let ohmUnlocks: Array<Record<string, unknown>> = [];
+  let openOrders: Array<Record<string, unknown>> = [];
+  let myTrades: Array<Record<string, unknown>> = [];
   if (accountNumber) {
     const bRows = await db.all<{ symbol: string; balance: number; staked_balance: number; escrowed_balance: number }>(
       'SELECT symbol, balance, staked_balance, escrowed_balance FROM sim_user_balances WHERE account_number = ?',
@@ -1101,6 +1498,14 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
     );
     ohmUnlocks = await db.all<Record<string, unknown>>(
       "SELECT * FROM sim_ohm_unlocks WHERE account_number = ? AND status = 'PENDING' ORDER BY unlocks_at ASC",
+      accountNumber
+    );
+    openOrders = await db.all<Record<string, unknown>>(
+      "SELECT * FROM sim_open_orders WHERE owner_account = ? AND status IN ('OPEN', 'PARTIALLY_FILLED') ORDER BY created_at DESC",
+      accountNumber
+    );
+    myTrades = await db.all<Record<string, unknown>>(
+      'SELECT id, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, created_at FROM sim_trades WHERE account_number = ? ORDER BY created_at DESC LIMIT 50',
       accountNumber
     );
   }
@@ -1132,6 +1537,8 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
     balances,
     prvQueue,
     ohmUnlocks,
+    openOrders,
+    myTrades,
     recentTrades: recentTradesRaw.map((t) => ({
       ...t,
       traderLabel: t.is_private ? 'Private' : 'Market',

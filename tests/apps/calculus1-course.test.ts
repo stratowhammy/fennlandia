@@ -192,8 +192,8 @@ describe('Calculus 1 Server API & Sigma Currency Integration', () => {
     const appMeta = (tLogin.data.apps as Array<{ id: string; currencyCode: string; currencySymbol: string }>).find(
       (a) => a.id === 'calculus1-course'
     );
-    expect(appMeta?.currencyCode).toBe('sigma');
-    expect(appMeta?.currencySymbol).toBe('σ');
+    expect(appMeta?.currencyCode).toBe('delta');
+    expect(appMeta?.currencySymbol).toBe('Δ');
 
     const cls = await api('/api/classes', 'POST', tToken, {
       name: 'AP Calc 1',
@@ -214,9 +214,9 @@ describe('Calculus 1 Server API & Sigma Currency Integration', () => {
       reason: 'Mastered Chapter 1',
     });
     expect(award.status).toBe(200);
-    expect(award.data.currencyCode).toBe('sigma');
-    expect(award.data.currencySymbol).toBe('σ');
-    expect(award.data.wallets.sigma).toBe(20);
+    expect(award.data.currencyCode).toBe('delta');
+    expect(award.data.currencySymbol).toBe('Δ');
+    expect(award.data.wallets.delta).toBe(20);
 
     const state = createInitialCalculus1State();
     state.chaptersWatchedCount = 1;

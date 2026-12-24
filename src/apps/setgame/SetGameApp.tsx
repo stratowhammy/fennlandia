@@ -170,12 +170,12 @@ export const SetGameApp: React.FC<SetGameAppProps> = ({
           const res = await apiScoreSoloSet(timeLeft ?? 0, board.setCount);
           earned = res.zetaAwarded;
           onWalletsUpdated(res.wallets, res.platformPoints);
-          zetaText = ` +ζ${res.zetaAwarded} earned (${timeLeft ?? 0}s left bonus)!`;
+          zetaText = ` +Δ${res.zetaAwarded} earned (${timeLeft ?? 0}s left bonus)!`;
         } catch {
           // Ignore network error
         }
       } else {
-        zetaText = ' (Practice mode — no Zeta awarded)';
+        zetaText = ' (Practice mode — no Delta awarded)';
       }
 
       const nextStreak = soloStats.currentStreak + 1;
@@ -289,14 +289,14 @@ export const SetGameApp: React.FC<SetGameAppProps> = ({
             <div>
               <h1 className="font-bold text-sm">Set Card Game</h1>
               <div className="text-[11px] text-slate-400">
-                Earn Zeta (<span className="font-mono text-purple-300">ζ</span>) • Every board guarantees at least 1 valid set
+                Earn Delta (<span className="font-mono text-indigo-300">Δ</span>) • Every board guarantees at least 1 valid set
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <span className="px-2.5 py-1 rounded-lg bg-purple-900/50 border border-purple-400/40 font-mono font-bold text-purple-200">
-              ζ{Math.round(wallets.zeta * 100) / 100} Zeta
+            <span className="px-2.5 py-1 rounded-lg bg-indigo-900/50 border border-indigo-400/40 font-mono font-bold text-indigo-200">
+              Δ{Math.round((wallets.delta ?? 0) * 100) / 100} Delta
             </span>
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -345,7 +345,7 @@ export const SetGameApp: React.FC<SetGameAppProps> = ({
                       soloMode === 'competitive' ? 'bg-purple-600 text-white' : 'text-slate-600'
                     }`}
                   >
-                    Competitive (ζ Points)
+                    Competitive (Δ Points)
                   </button>
                   <button
                     type="button"
@@ -435,7 +435,7 @@ export const SetGameApp: React.FC<SetGameAppProps> = ({
             </div>
 
             <div className="text-[11px] text-slate-500 text-center">
-              Competitive Timers: <strong>3 sets = 20s</strong> • <strong>2 sets = 40s</strong> • <strong>1 set = 60s</strong>. More time remaining = more Zeta (<span className="font-mono">ζ</span>)!
+              Competitive Timers: <strong>3 sets = 20s</strong> • <strong>2 sets = 40s</strong> • <strong>1 set = 60s</strong>. More time remaining = more Delta (<span className="font-mono">Δ</span>)!
             </div>
           </>
         )}
@@ -630,7 +630,7 @@ export const SetGameApp: React.FC<SetGameAppProps> = ({
                       {activeRoom.winnerAccountNumbers.includes(p.accountNumber) && ' 🏆'}
                     </span>
                     <span className="tabular-nums">
-                      <strong>{p.setsFound}</strong> sets • <span className="text-purple-700 font-mono">ζ{p.zetaEarned}</span>
+                      <strong>{p.setsFound}</strong> sets • <span className="text-indigo-700 font-mono">Δ{p.zetaEarned}</span>
                     </span>
                   </div>
                 ))}

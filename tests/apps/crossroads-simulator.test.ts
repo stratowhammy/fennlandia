@@ -253,8 +253,8 @@ describe('Crossroads Server API & Omega Currency Integration', () => {
     const apps = teacherLogin.data.apps as Array<{ id: string; currencyCode: string; currencySymbol: string }>;
     const crApp = apps.find((a) => a.id === 'crossroads-simulator');
     expect(crApp).toBeDefined();
-    expect(crApp?.currencyCode).toBe('omega');
-    expect(crApp?.currencySymbol).toBe('ω');
+    expect(crApp?.currencyCode).toBe('delta');
+    expect(crApp?.currencySymbol).toBe('Δ');
 
     const clsRes = await api('/api/classes', 'POST', teacherToken, {
       name: 'Period 5 Crossroads',
@@ -278,10 +278,10 @@ describe('Crossroads Server API & Omega Currency Integration', () => {
       reason: 'Completed Chapter 1',
     });
     expect(award.status).toBe(200);
-    expect(award.data.currencyCode).toBe('omega');
+    expect(award.data.currencyCode).toBe('delta');
     expect(award.data.awarded).toBe(15);
-    expect(award.data.currencySymbol).toBe('ω');
-    expect(award.data.wallets.omega).toBe(15);
+    expect(award.data.currencySymbol).toBe('Δ');
+    expect(award.data.wallets.delta).toBe(15);
 
     const state = createInitialCrossroadsState(studentCred.accountNumber);
     state.completedChapters = [1];

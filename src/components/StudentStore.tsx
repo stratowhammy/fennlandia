@@ -176,7 +176,7 @@ export const StudentStore: React.FC<StudentStoreProps> = ({
                         </div>
                       )}
                       <div className="text-[11px] text-slate-500 mt-2">
-                        Base: φ{item.cost_points} • Stock: {item.stock === null ? 'Unlimited' : item.stock}
+                        Base: Δ{item.cost_points} • Stock: {item.stock === null ? 'Unlimited' : item.stock}
                       </div>
                     </div>
 

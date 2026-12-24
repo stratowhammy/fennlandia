@@ -11,12 +11,12 @@ export type EcType = 'formative' | 'summative';
 export type AuctionType = 'formative' | 'summative' | 'brown_pound';
 
 export const CURRENCY_META: Record<CurrencyCode, { code: CurrencyCode; name: string; symbol: string; appId: AppId }> = {
-  phi: { code: 'phi', name: 'Phi', symbol: 'φ', appId: 'financial-algebra' },
-  alpha: { code: 'alpha', name: 'Alpha', symbol: 'α', appId: 'algebra2-practice' },
-  delta: { code: 'delta', name: 'Delta', symbol: 'δ', appId: 'game-24' },
-  zeta: { code: 'zeta', name: 'Zeta', symbol: 'ζ', appId: 'set-game' },
-  omega: { code: 'omega', name: 'Omega', symbol: 'ω', appId: 'crossroads-simulator' },
-  sigma: { code: 'sigma', name: 'Sigma', symbol: 'σ', appId: 'calculus1-course' },
+  phi: { code: 'phi', name: 'Delta', symbol: 'Δ', appId: 'financial-algebra' },
+  alpha: { code: 'alpha', name: 'Delta', symbol: 'Δ', appId: 'algebra2-practice' },
+  delta: { code: 'delta', name: 'Delta', symbol: 'Δ', appId: 'game-24' },
+  zeta: { code: 'zeta', name: 'Delta', symbol: 'Δ', appId: 'set-game' },
+  omega: { code: 'omega', name: 'Delta', symbol: 'Δ', appId: 'crossroads-simulator' },
+  sigma: { code: 'sigma', name: 'Delta', symbol: 'Δ', appId: 'calculus1-course' },
 };
 
 export const ALL_CURRENCY_CODES: readonly CurrencyCode[] = ['phi', 'alpha', 'delta', 'zeta', 'omega', 'sigma'];
