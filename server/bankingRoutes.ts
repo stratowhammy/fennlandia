@@ -40,6 +40,7 @@ import {
   getTransparentOrderBook,
   placeExchangeOrder,
   runDailySettlement,
+  simulateLiveMarketPulse,
   stakeOhm,
   submitPrvTransfer,
   unstakeOhm,
@@ -834,6 +835,16 @@ export function mountBankingAndSimRoutes(
       sentimentShock: req.body?.sentimentShock !== undefined ? Number(req.body.sentimentShock) : 0,
     });
     return res.json(result);
+  });
+
+  app.post('/api/admin/sim/pulse', requireAuth, requireRole('admin', 'teacher'), async (req: AuthedReq, res) => {
+    try {
+      const count = req.body?.count !== undefined ? Number(req.body.count) : 2;
+      const result = await simulateLiveMarketPulse(db, { force: true, count });
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'Pulse failed.' });
+    }
   });
 
   app.post('/api/admin/sim/settle', requireAuth, requireRole('admin', 'teacher'), async (_req, res) => {

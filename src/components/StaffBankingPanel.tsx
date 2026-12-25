@@ -121,6 +121,9 @@ export const StaffBankingPanel: React.FC<StaffBankingPanelProps> = ({ user, onOp
           <button type="button" onClick={async () => { await apiUpdateSimConfig({ paused: !cfg.paused }); await load(); }} className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold cursor-pointer">
             {cfg.paused ? 'Resume Loop' : 'Pause Loop'}
           </button>
+          <span className="text-[11px] text-slate-500">
+            Live exchange traffic pulses every ~3.5s while active
+          </span>
           <button type="button" onClick={async () => { await apiUpdateSimConfig({ elmMerchantBurnEnabled: !cfg.elm_merchant_burn_enabled }); await load(); }} className="px-3 py-1.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold cursor-pointer">
             ELM 0.25% Burn: {cfg.elm_merchant_burn_enabled ? 'ON' : 'OFF'}
           </button>

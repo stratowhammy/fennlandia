@@ -410,4 +410,79 @@ describe('Fennlandia 0xExchange & Market Simulator Engine', () => {
     });
     expect(s2Buy.status).toBe(201);
   });
+
+  it('streams real-time ambient market pulses without polluting sim_trades, respects paused state, and fills crossed student limit orders', async () => {
+    const adminAuth = { Authorization: `Bearer ${await login('900001', 'Admin2026')}` };
+    const teacherAuth = { Authorization: `Bearer ${await login('800001', 'Teach2026')}` };
+
+    const gen = await req('/api/classes/cls-starter-1/accounts', {
+      method: 'POST',
+      headers: teacherAuth,
+      body: JSON.stringify({ count: 1 }),
+    });
+    const [s1] = gen.data.accounts ?? gen.data.created ?? gen.data.createdAccounts;
+    const s1Auth = { Authorization: `Bearer ${await login(s1.accountNumber, s1.password)}` };
+
+    // Fund s1 with 500 DELTA and place a resting limit BUY right near BRONZE spot price (+0.4%)
+    await req('/api/admin/sim/grant', {
+      method: 'POST',
+      headers: adminAuth,
+      body: JSON.stringify({ accountNumber: s1.accountNumber, symbol: 'DELTA', amount: 500 }),
+    });
+    const beforeMkt = await req('/api/sim/market', { headers: s1Auth });
+    const bronzeStart = Number(beforeMkt.data.assets.find((a: { symbol: string }) => a.symbol === 'BRONZE').current_price);
+    const tradesBefore = (db.prepare('SELECT COUNT(*) as c FROM sim_trades').get() as { c: number }).c;
+
+    // Pause prevents automatic unforced pulses
+    await req('/api/admin/sim/config', { method: 'PATCH', headers: adminAuth, body: JSON.stringify({ paused: true }) });
+    const { simulateLiveMarketPulse } = await import('../../server/marketSim');
+    const skipped = await simulateLiveMarketPulse(db);
+    expect(skipped.skipped).toBe(true);
+
+    // Resume and fire a live pulse across all 6 securities
+    await req('/api/admin/sim/config', { method: 'PATCH', headers: adminAuth, body: JSON.stringify({ paused: false }) });
+    const pulseRes = await req('/api/admin/sim/pulse', {
+      method: 'POST',
+      headers: adminAuth,
+      body: JSON.stringify({ count: 6 }),
+    });
+    expect(pulseRes.status).toBe(200);
+    expect(pulseRes.data.pulseCount).toBe(6);
+
+    // Ambient prints appear in recentTrades (PRV labeled Private) WITHOUT polluting sim_trades or myTrades
+    const afterMkt = await req('/api/sim/market', { headers: s1Auth });
+    const tradesAfter = (db.prepare('SELECT COUNT(*) as c FROM sim_trades').get() as { c: number }).c;
+    expect(tradesAfter).toBe(tradesBefore);
+    expect(afterMkt.data.myTrades.length).toBe(0);
+    expect(afterMkt.data.recentTrades.length).toBeGreaterThanOrEqual(6);
+    const prvPrint = afterMkt.data.recentTrades.find((t: { symbol: string }) => t.symbol === 'PRV');
+    expect(prvPrint).toBeDefined();
+    expect(prvPrint.traderLabel).toBe('Private');
+
+    // Every pulsed price stays cleanly bounded around anchor
+    for (const a of afterMkt.data.assets) {
+      if (a.symbol === 'DELTA') continue;
+      expect(Number(a.current_price)).toBeGreaterThan(0);
+      expect(Number(a.current_price)).toBeLessThanOrEqual(Number(a.anchor_price) * 2.21);
+    }
+
+    // Place a resting LIMIT SELL below current BRONZE price? Use -0.5% BUY which won't match MM ask (+0.5%), then move price below it
+    const limPrice = Number((bronzeStart * 0.99).toFixed(2));
+    const limOrd = await req('/api/sim/orders', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({ symbol: 'BRONZE', side: 'BUY', type: 'LIMIT', price: limPrice, quantity: 2 }),
+    });
+    expect(limOrd.status).toBe(201);
+    expect(limOrd.data.order.status).toBe('OPEN');
+
+    // Force BRONZE price to drop below limPrice via DB then pulse BRONZE to trigger organic crossing fill
+    db.prepare("UPDATE sim_assets SET current_price = ? WHERE symbol = 'BRONZE'").run(limPrice * 0.9);
+    await simulateLiveMarketPulse(db, { force: true, count: 6 });
+
+    const finalMkt = await req('/api/sim/market', { headers: s1Auth });
+    const bronzeBal = Number(finalMkt.data.balances.BRONZE?.balance ?? 0);
+    expect(bronzeBal).toBeCloseTo(2, 2);
+    expect(finalMkt.data.openOrders.length).toBe(0);
+  });
 });

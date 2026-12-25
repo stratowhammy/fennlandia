@@ -28,6 +28,8 @@ import './marketExchange.css';
 interface MarketExchangeProps {
   user: PlatformUser;
   onBack: () => void;
+  activeTab?: 'markets' | 'portfolio' | 'vault';
+  onChangeTab?: (tab: 'markets' | 'portfolio' | 'vault') => void;
 }
 
 const SECURITIES: Array<{ symbol: TradeableSymbol; name: string; category: 'Metal-Backed Bill' | 'Digital Currency'; note: string }> = [
@@ -67,8 +69,18 @@ function computeBB(data: Array<{ time: UTCTimestamp; close: number }>, period: n
   return { upper, lower };
 }
 
-export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) => {
-  const [navTab, setNavTab] = useState<'markets' | 'portfolio' | 'vault'>('markets');
+export const MarketExchange: React.FC<MarketExchangeProps> = ({
+  user,
+  onBack,
+  activeTab: activeTabProp,
+  onChangeTab,
+}) => {
+  const [internalNavTab, setInternalNavTab] = useState<'markets' | 'portfolio' | 'vault'>('markets');
+  const navTab = activeTabProp ?? internalNavTab;
+  const setNavTab = (next: 'markets' | 'portfolio' | 'vault') => {
+    setInternalNavTab(next);
+    onChangeTab?.(next);
+  };
   const [market, setMarket] = useState<SimMarketOverview | null>(null);
   const [selected, setSelected] = useState<TradeableSymbol>('GOLD');
   const [book, setBook] = useState<TransparentOrderBook | null>(null);
@@ -76,6 +88,11 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
   const [catFilter, setCatFilter] = useState<'ALL' | 'Metal-Backed Bill' | 'Digital Currency'>('ALL');
   const [subTab, setSubTab] = useState<'tape' | 'open-orders' | 'my-trades'>('tape');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [flashMap, setFlashMap] = useState<Record<string, 'up' | 'down'>>({});
+  const prevPricesRef = useRef<Record<string, number>>({});
+  const lastFitKeyRef = useRef<string>('');
+  const selectedRef = useRef<TradeableSymbol>('GOLD');
+  selectedRef.current = selected;
 
   // Order Entry Ticket state
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
@@ -110,18 +127,52 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
     setTimeout(() => setNotice(null), 5000);
   };
 
-  const loadMarket = async () => {
-    const [m, b] = await Promise.all([apiGetSimMarket(), apiGetOrderBook(selected)]);
+  const loadMarket = async (silent = false) => {
+    const sym = selectedRef.current;
+    const [m, b] = await Promise.all([apiGetSimMarket(), apiGetOrderBook(sym)]);
+    // Detect live price ticks for flash highlight animations
+    const changes: Record<string, 'up' | 'down'> = {};
+    for (const a of m.assets) {
+      const next = Number(a.current_price);
+      const prev = prevPricesRef.current[a.symbol];
+      if (prev !== undefined && Math.abs(next - prev) > 0.00001) {
+        changes[a.symbol] = next > prev ? 'up' : 'down';
+      }
+      prevPricesRef.current[a.symbol] = next;
+    }
+    if (Object.keys(changes).length > 0) {
+      setFlashMap((prev) => ({ ...prev, ...changes }));
+      window.setTimeout(() => {
+        setFlashMap((prev) => {
+          const copy = { ...prev };
+          for (const k of Object.keys(changes)) delete copy[k];
+          return copy;
+        });
+      }, 650);
+    }
     setMarket(m);
-    setBook(b);
-    const active = m.assets.find((a) => a.symbol === selected);
-    if (active && !limitPrice) {
-      setLimitPrice(Number(active.current_price).toFixed(2));
+    if (selectedRef.current === sym) {
+      setBook(b);
+    }
+    if (!silent) {
+      const active = m.assets.find((a) => a.symbol === sym);
+      if (active && !limitPrice) {
+        setLimitPrice(Number(active.current_price).toFixed(2));
+      }
     }
   };
 
   useEffect(() => {
-    loadMarket().catch((err) => flash('err', err.message));
+    loadMarket(false).catch((err) => flash('err', err.message));
+  }, []);
+
+  // Poll every 3s for real-time trading activity (pauses when tab is hidden)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      loadMarket(true).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(id);
   }, []);
 
   useEffect(() => {
@@ -131,7 +182,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
         setLimitPrice(Number(b.currentPrice).toFixed(2));
       })
       .catch(() => {});
-  }, [selected, market?.tickIndex]);
+  }, [selected]);
 
   const activeAsset = market?.assets.find((a) => a.symbol === selected);
   const activeMeta = SECURITIES.find((s) => s.symbol === selected)!;
@@ -193,14 +244,21 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
     const cSeries = candleSeriesRef.current;
     if (!chart || !cSeries || activeCandles.length === 0) return;
 
-    const baseEpoch = Math.floor(Date.now() / 1000) - activeCandles.length * 900;
-    const mapped = activeCandles.map((c, idx) => ({
-      time: (baseEpoch + idx * 900) as UTCTimestamp,
-      open: Number(c.open_price),
-      high: Number(c.high_price),
-      low: Number(c.low_price),
-      close: Number(c.close_price),
-    }));
+    // Build strictly monotonic UTC timestamps from candle created_at
+    let lastTs = 0;
+    const mapped = activeCandles.map((c, idx) => {
+      const parsed = c.created_at ? Math.floor(Date.parse(c.created_at) / 1000) : NaN;
+      const raw = Number.isFinite(parsed) && parsed > 0 ? parsed : Math.floor(Date.now() / 1000) - (activeCandles.length - idx) * 900;
+      const ts = raw > lastTs ? raw : lastTs + 60;
+      lastTs = ts;
+      return {
+        time: ts as UTCTimestamp,
+        open: Number(c.open_price),
+        high: Number(c.high_price),
+        low: Number(c.low_price),
+        close: Number(c.close_price),
+      };
+    });
     cSeries.setData(mapped);
 
     // Clear old overlays
@@ -225,8 +283,12 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
         overlaySeriesRef.current.push(upLine, loLine);
       }
     }
-    chart.timeScale().fitContent();
-  }, [activeCandles, smaOn, bbOn, navTab]);
+    const fitKey = `${navTab}:${selected}`;
+    if (lastFitKeyRef.current !== fitKey) {
+      chart.timeScale().fitContent();
+      lastFitKeyRef.current = fitKey;
+    }
+  }, [activeCandles, smaOn, bbOn, navTab, selected]);
 
   const navValue = useMemo(() => {
     if (!market) return 0;
@@ -349,8 +411,8 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div className="session-pill">
-            <span className="session-dot" />
-            <span>Day {market?.dayNumber ?? 1}/140 · Live</span>
+            <span className={`session-dot ${market?.paused ? 'paused' : 'live'}`} />
+            <span>Day {market?.dayNumber ?? 1}/140 · {market?.paused ? 'PAUSED' : 'LIVE'}</span>
           </div>
           <span className="mono small muted">#{user.accountNumber}</span>
           <div style={{ padding: '4px 10px', borderRadius: 6, background: '#131722', border: '1px solid #242b3d', fontSize: 12 }}>
@@ -428,7 +490,9 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
                         <div className="small muted">{s.name}</div>
                       </div>
                       <div style={{ textAlign: 'right' }}>
-                        <div className="mono" style={{ fontWeight: 700 }}>Δ{Number(a?.current_price ?? 0).toFixed(2)}</div>
+                        <div className={`mono ${flashMap[s.symbol] ? `price-flash-${flashMap[s.symbol]}` : ''}`} style={{ fontWeight: 700, padding: '0 3px' }}>
+                          Δ{Number(a?.current_price ?? 0).toFixed(2)}
+                        </div>
                         <div className={`mono small ${chg >= 0 ? 'up' : 'down'}`}>
                           {chg >= 0 ? '+' : ''}{chg.toFixed(2)}%
                         </div>
@@ -454,7 +518,9 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
                 <div className="asset-stats-row">
                   <div className="stat-item">
                     <span className="stat-label">Last Price</span>
-                    <span className="stat-value price-big">Δ{midPrice.toFixed(2)}</span>
+                    <span className={`stat-value price-big ${flashMap[selected] ? `price-flash-${flashMap[selected]}` : ''}`} style={{ padding: '0 4px' }}>
+                      Δ{midPrice.toFixed(2)}
+                    </span>
                   </div>
                   <div className="stat-item">
                     <span className="stat-label">24h Change</span>
@@ -529,11 +595,12 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
                 {subTab === 'tape' && (
                   <table>
                     <thead>
-                      <tr><th>Security</th><th>Side</th><th>Price (Δ)</th><th>Qty</th><th>Total (Δ)</th><th>Trader</th></tr>
+                      <tr><th>Time</th><th>Security</th><th>Side</th><th>Price (Δ)</th><th>Qty</th><th>Total (Δ)</th><th>Trader</th></tr>
                     </thead>
                     <tbody>
                       {(market?.recentTrades ?? []).slice(0, 14).map((t) => (
                         <tr key={t.id}>
+                          <td className="mono muted">{t.created_at ? new Date(t.created_at).toLocaleTimeString([], { hour12: false }) : '—'}</td>
                           <td className="mono" style={{ fontWeight: 700 }}>{t.symbol}</td>
                           <td className={t.side === 'buy' ? 'up' : 'down'}>{t.side.toUpperCase()}</td>
                           <td className="mono">Δ{Number(t.unit_price_delta).toFixed(2)}</td>
@@ -543,7 +610,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({ user, onBack }) 
                         </tr>
                       ))}
                       {(!market?.recentTrades?.length) && (
-                        <tr><td colSpan={6} className="muted">No trades recorded yet. Place the first order!</td></tr>
+                        <tr><td colSpan={7} className="muted">Waiting for live market prints...</td></tr>
                       )}
                     </tbody>
                   </table>

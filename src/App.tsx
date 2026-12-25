@@ -39,16 +39,57 @@ import {
   simulatorReducer,
   type SimulatorState,
 } from './state/store';
+import {
+  parseHashToRoute,
+  routesEqual,
+  routeToHash,
+  type AppRoute,
+  type BankingTab,
+  type ExchangeTab,
+  type StaffTab,
+} from './utils/appRouter';
 
-type StudentView = 'hub' | 'store' | 'market' | 'banking' | 'exchange' | AppId;
+const ALL_APP_ID_SET = new Set<string>([
+  'financial-algebra',
+  'algebra2-practice',
+  'game-24',
+  'set-game',
+  'crossroads-simulator',
+  'calculus1-course',
+]);
+
+function sanitizeInitialRoute(raw: AppRoute, u: PlatformUser): AppRoute {
+  if (u.role === 'teacher' || u.role === 'admin') {
+    return raw.view === 'banking'
+      ? { view: 'banking', bankingTab: raw.bankingTab ?? 'banker' }
+      : { view: 'hub', staffTab: raw.staffTab ?? 'classes' };
+  }
+  if (ALL_APP_ID_SET.has(raw.view) && !u.enabledApps.includes(raw.view as AppId)) {
+    return { view: 'hub' };
+  }
+  return raw;
+}
 
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<PlatformUser | null>(null);
   const [apps, setApps] = useState<AppCatalogEntry[]>([]);
-  const [studentView, setStudentView] = useState<StudentView>('hub');
+  const [route, setRoute] = useState<AppRoute>({ view: 'hub' });
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [loginMountKey, setLoginMountKey] = useState(0);
+
+  const studentView = route.view;
+  const activeTab: AppTab = route.faTab ?? 'practice';
+  const staffTab: StaffTab = route.staffTab ?? 'classes';
+  const bankingTab: BankingTab | undefined = route.bankingTab;
+  const exchangeTab: ExchangeTab | undefined = route.exchangeTab;
+
+  const routeRef = useRef<AppRoute>(route);
+  routeRef.current = route;
+  const userRef = useRef<PlatformUser | null>(user);
+  userRef.current = user;
+  const historyDepthRef = useRef(0);
+  const routeStackRef = useRef<AppRoute[]>([{ view: 'hub' }]);
 
   // Financial Algebra Simulator state (synced to backend app_progress)
   const [faLoaded, setFaLoaded] = useState(false);
@@ -57,7 +98,6 @@ export const App: React.FC = () => {
     undefined,
     () => createInitialState('100001')
   );
-  const [activeTab, setActiveTab] = useState<AppTab>('practice');
   const [selectedTierId, setSelectedTierId] = useState<number>(1);
   const [selectedModuleId, setSelectedModuleId] = useState<string>('T1-M1');
   const [exportToast, setExportToast] = useState<string | null>(null);
@@ -68,14 +108,67 @@ export const App: React.FC = () => {
     setTimeout(() => setExportToast(null), 4000);
   };
 
-  const refreshUser = () => {
+  const refreshUser = useCallback(() => {
+    if (!getAuthToken()) return;
     apiMe()
       .then((res) => {
         setUser(res.user);
         setApps(res.apps);
       })
       .catch(() => {});
-  };
+  }, []);
+
+  const navigateTo = useCallback((next: AppRoute, options?: { replace?: boolean }) => {
+    const cur = routeRef.current;
+    if (!options?.replace && routesEqual(cur, next)) return;
+    const role = userRef.current?.role;
+    const hash = routeToHash(next, role);
+    setRoute(next);
+    if (options?.replace) {
+      routeStackRef.current[Math.max(0, routeStackRef.current.length - 1)] = next;
+      window.history.replaceState({ appRoute: next, depth: historyDepthRef.current }, '', hash);
+    } else {
+      historyDepthRef.current += 1;
+      routeStackRef.current = [...routeStackRef.current.slice(0, historyDepthRef.current), next];
+      window.history.pushState({ appRoute: next, depth: historyDepthRef.current }, '', hash);
+    }
+  }, []);
+
+  const navigateBackToHub = useCallback(() => {
+    refreshUser();
+    const stack = routeStackRef.current;
+    const prev = historyDepthRef.current > 0 ? stack[historyDepthRef.current - 1] : undefined;
+    if (historyDepthRef.current > 0 && prev && prev.view === 'hub') {
+      window.history.back();
+      return;
+    }
+    const role = userRef.current?.role;
+    const hubRoute: AppRoute =
+      role === 'teacher' || role === 'admin'
+        ? { view: 'hub', staffTab: routeRef.current.staffTab ?? 'classes' }
+        : { view: 'hub' };
+    navigateTo(hubRoute);
+  }, [navigateTo, refreshUser]);
+
+  // Listen for browser Back / Forward buttons
+  useEffect(() => {
+    const onPopState = (event: PopStateEvent) => {
+      const currentUser = userRef.current;
+      if (!currentUser) return;
+      const raw = (event.state?.appRoute as AppRoute | undefined) ?? parseHashToRoute(window.location.hash, currentUser.role);
+      const next = sanitizeInitialRoute(raw, currentUser);
+      const nextDepth = typeof event.state?.depth === 'number'
+        ? event.state.depth
+        : Math.max(0, historyDepthRef.current - 1);
+      historyDepthRef.current = nextDepth;
+      setRoute(next);
+      if (next.view === 'hub' || next.view === 'store' || next.view === 'banking' || next.view === 'exchange') {
+        refreshUser();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [refreshUser]);
 
   // Restore session from server on page load
   useEffect(() => {
@@ -88,6 +181,12 @@ export const App: React.FC = () => {
       .then((res) => {
         setUser(res.user);
         setApps(res.apps);
+        const parsed = parseHashToRoute(window.location.hash, res.user.role);
+        const initial = sanitizeInitialRoute(parsed, res.user);
+        historyDepthRef.current = 0;
+        routeStackRef.current = [initial];
+        setRoute(initial);
+        window.history.replaceState({ appRoute: initial, depth: 0 }, '', routeToHash(initial, res.user.role));
       })
       .catch(() => {
         setAuthToken(null);
@@ -136,16 +235,26 @@ export const App: React.FC = () => {
   const handleLogin = (loggedInUser: PlatformUser, catalog: AppCatalogEntry[]) => {
     setUser(loggedInUser);
     setApps(catalog);
-    setStudentView('hub');
+    const initial: AppRoute =
+      loggedInUser.role === 'teacher' || loggedInUser.role === 'admin'
+        ? { view: 'hub', staffTab: 'classes' }
+        : { view: 'hub' };
+    historyDepthRef.current = 0;
+    routeStackRef.current = [initial];
+    setRoute(initial);
+    window.history.replaceState({ appRoute: initial, depth: 0 }, '', routeToHash(initial, loggedInUser.role));
   };
 
   const handleLogout = async () => {
     const token = getAuthToken();
     setAuthToken(null);
     setUser(null);
-    setStudentView('hub');
+    historyDepthRef.current = 0;
+    routeStackRef.current = [{ view: 'hub' }];
+    setRoute({ view: 'hub' });
     setShowChangePassword(false);
     setLoginMountKey((k) => k + 1);
+    window.history.replaceState(null, '', '#/login');
     if (token) {
       try {
         await fetch('/api/auth/logout', {
@@ -226,10 +335,9 @@ export const App: React.FC = () => {
         <BankingPortal
           user={user}
           defaultTab="banker"
-          onBack={() => {
-            refreshUser();
-            setStudentView('hub');
-          }}
+          activeTab={bankingTab ?? 'banker'}
+          onChangeTab={(nextTab) => navigateTo({ ...route, view: 'banking', bankingTab: nextTab })}
+          onBack={navigateBackToHub}
         />
       );
     }
@@ -238,8 +346,10 @@ export const App: React.FC = () => {
         <StaffDashboard
           user={user}
           apps={apps}
+          activeTab={staffTab}
+          onChangeTab={(nextTab) => navigateTo({ view: 'hub', staffTab: nextTab })}
           onOpenChangePassword={() => setShowChangePassword(true)}
-          onOpenBankerConsole={() => setStudentView('banking')}
+          onOpenBankerConsole={() => navigateTo({ view: 'banking', bankingTab: 'banker', staffTab })}
           onLogout={handleLogout}
         />
         {showChangePassword && (
@@ -258,10 +368,9 @@ export const App: React.FC = () => {
       <BankingPortal
         user={user}
         defaultTab="accounts"
-        onBack={() => {
-          refreshUser();
-          setStudentView('hub');
-        }}
+        activeTab={bankingTab ?? 'accounts'}
+        onChangeTab={(nextTab) => navigateTo({ view: 'banking', bankingTab: nextTab })}
+        onBack={navigateBackToHub}
       />
     );
   }
@@ -271,10 +380,9 @@ export const App: React.FC = () => {
     return (
       <MarketExchange
         user={user}
-        onBack={() => {
-          refreshUser();
-          setStudentView('hub');
-        }}
+        activeTab={exchangeTab ?? 'markets'}
+        onChangeTab={(nextTab) => navigateTo({ view: 'exchange', exchangeTab: nextTab })}
+        onBack={navigateBackToHub}
       />
     );
   }
@@ -286,7 +394,7 @@ export const App: React.FC = () => {
         wallets={user.wallets ?? { phi: 0, alpha: 0, delta: 0, zeta: 0 }}
         classNameLabel={user.className}
         onWalletsUpdated={handleWalletsUpdated}
-        onBack={() => setStudentView('hub')}
+        onBack={navigateBackToHub}
       />
     );
   }
@@ -296,7 +404,7 @@ export const App: React.FC = () => {
     return (
       <ExtraCreditMarket
         onWalletsUpdated={handleWalletsUpdated}
-        onBack={() => setStudentView('hub')}
+        onBack={navigateBackToHub}
       />
     );
   }
@@ -307,7 +415,7 @@ export const App: React.FC = () => {
       <SetGameApp
         accountNumber={user.accountNumber}
         wallets={user.wallets ?? { phi: 0, alpha: 0, delta: 0, zeta: 0, omega: 0, sigma: 0 }}
-        onBack={() => setStudentView('hub')}
+        onBack={navigateBackToHub}
         onWalletsUpdated={handleWalletsUpdated}
       />
     );
@@ -318,7 +426,7 @@ export const App: React.FC = () => {
     return (
       <Calculus1CourseApp
         accountNumber={user.accountNumber}
-        onBack={() => setStudentView('hub')}
+        onBack={navigateBackToHub}
         onPointsUpdated={handlePointsUpdated}
       />
     );
@@ -329,7 +437,7 @@ export const App: React.FC = () => {
     return (
       <CrossroadsSimulatorApp
         accountNumber={user.accountNumber}
-        onBack={() => setStudentView('hub')}
+        onBack={navigateBackToHub}
         onPointsUpdated={handlePointsUpdated}
       />
     );
@@ -340,7 +448,7 @@ export const App: React.FC = () => {
     return (
       <Algebra2App
         accountNumber={user.accountNumber}
-        onBack={() => setStudentView('hub')}
+        onBack={navigateBackToHub}
         onPointsUpdated={handlePointsUpdated}
       />
     );
@@ -350,7 +458,7 @@ export const App: React.FC = () => {
   if (studentView === 'game-24') {
     return (
       <Game24App
-        onBack={() => setStudentView('hub')}
+        onBack={navigateBackToHub}
         onPointsUpdated={handlePointsUpdated}
       />
     );
@@ -363,9 +471,9 @@ export const App: React.FC = () => {
         <TopBar
           state={faState}
           activeTab={activeTab}
-          onChangeTab={setActiveTab}
+          onChangeTab={(nextTab) => navigateTo({ view: 'financial-algebra', faTab: nextTab })}
           onExportSave={handleExportSave}
-          onBackToHub={() => setStudentView('hub')}
+          onBackToHub={navigateBackToHub}
           onSwitchSession={handleLogout}
           onOpenChangePassword={() => setShowChangePassword(true)}
           platformPoints={user.platformPoints}
@@ -408,7 +516,7 @@ export const App: React.FC = () => {
                         const ruleKey = problemIndex >= 2 ? 'fa_practice_stage2' : 'fa_practice_stage1';
                         const award = await apiAwardPoints('financial-algebra', ruleKey, label);
                         handleWalletsUpdated(award.wallets, award.platformPoints);
-                        flash(`+φ${award.awarded} Phi earned!`);
+                        flash(`+Δ${award.awarded} Delta earned!`);
                       } catch {
                         // Ignore
                       }
@@ -427,7 +535,7 @@ export const App: React.FC = () => {
                       try {
                         const award = await apiAwardPoints('financial-algebra', 'fa_live_event', label);
                         handleWalletsUpdated(award.wallets, award.platformPoints);
-                        flash(`+φ${award.awarded} Phi earned!`);
+                        flash(`+Δ${award.awarded} Delta earned!`);
                       } catch {
                         // Ignore
                       }
@@ -439,7 +547,7 @@ export const App: React.FC = () => {
                   onJumpToPractice={(tierId, moduleId) => {
                     setSelectedTierId(tierId);
                     setSelectedModuleId(moduleId);
-                    setActiveTab('practice');
+                    navigateTo({ view: 'financial-algebra', faTab: 'practice' });
                   }}
                 />
               )}
@@ -483,11 +591,17 @@ export const App: React.FC = () => {
       <StudentHub
         user={user}
         apps={apps}
-        onLaunchApp={(appId) => setStudentView(appId)}
-        onOpenStore={() => setStudentView('store')}
-        onOpenMarket={() => setStudentView('market')}
-        onOpenBanking={() => setStudentView('banking')}
-        onOpenExchange={() => setStudentView('exchange')}
+        onLaunchApp={(appId) =>
+          navigateTo(
+            appId === 'financial-algebra'
+              ? { view: appId, faTab: 'practice' }
+              : { view: appId }
+          )
+        }
+        onOpenStore={() => navigateTo({ view: 'store' })}
+        onOpenMarket={() => navigateTo({ view: 'market' })}
+        onOpenBanking={() => navigateTo({ view: 'banking', bankingTab: 'accounts' })}
+        onOpenExchange={() => navigateTo({ view: 'exchange', exchangeTab: 'markets' })}
         onOpenChangePassword={() => setShowChangePassword(true)}
         onLogout={handleLogout}
       />

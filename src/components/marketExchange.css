@@ -467,3 +467,40 @@
   font-size: 10px;
   text-transform: uppercase;
 }
+
+@keyframes fennPulseLive {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+@keyframes fennFlashUp {
+  0% { background: rgba(22, 199, 132, 0.28); color: #6ee7b7; }
+  100% { background: transparent; }
+}
+
+@keyframes fennFlashDown {
+  0% { background: rgba(234, 57, 67, 0.28); color: #fda4af; }
+  100% { background: transparent; }
+}
+
+.fenn-exchange-root .session-dot.live {
+  background: #16c784;
+  box-shadow: 0 0 8px rgba(22, 199, 132, 0.85);
+  animation: fennPulseLive 1.4s ease-in-out infinite;
+}
+
+.fenn-exchange-root .session-dot.paused {
+  background: #f59e0b;
+  box-shadow: none;
+  animation: none;
+}
+
+.fenn-exchange-root .price-flash-up {
+  animation: fennFlashUp 0.65s ease-out;
+  border-radius: 4px;
+}
+
+.fenn-exchange-root .price-flash-down {
+  animation: fennFlashDown 0.65s ease-out;
+  border-radius: 4px;
+}

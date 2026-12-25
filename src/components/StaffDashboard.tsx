@@ -91,25 +91,34 @@ import { normalizeModuleProgress, normalizeSimulatorState, type SimulatorState }
 import { TeacherPaperWorkPanel } from './TeacherPaperWorkPanel';
 import { StaffBankingPanel } from './StaffBankingPanel';
 
+import type { StaffTab } from '../utils/appRouter';
+
 interface StaffDashboardProps {
   user: PlatformUser;
   apps: AppCatalogEntry[];
+  activeTab?: StaffTab;
+  onChangeTab?: (tab: StaffTab) => void;
   onOpenChangePassword: () => void;
   onOpenBankerConsole?: () => void;
   onLogout: () => void;
 }
 
-type StaffTab = 'classes' | 'analytics' | 'paperwork' | 'store' | 'auctions' | 'banking' | 'answerKeys' | 'admin';
-
 export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   user,
   apps,
+  activeTab: activeTabProp,
+  onChangeTab,
   onOpenChangePassword,
   onOpenBankerConsole,
   onLogout,
 }) => {
   const isAdmin = user.role === 'admin';
-  const [activeTab, setActiveTab] = useState<StaffTab>('classes');
+  const [internalTab, setInternalTab] = useState<StaffTab>('classes');
+  const activeTab = activeTabProp ?? internalTab;
+  const setActiveTab = (next: StaffTab) => {
+    setInternalTab(next);
+    onChangeTab?.(next);
+  };
   const [toast, setToast] = useState<string | null>(null);
 
   // Classes & accounts

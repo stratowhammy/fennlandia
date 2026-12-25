@@ -334,6 +334,7 @@ export interface SimMarketOverview {
     close_price: number;
     sim_volume: number;
     student_volume: number;
+    created_at?: string;
   }>;
   treasuries: Array<{ account_key: string; symbol: string; balance: number; cumulative_minted: number }>;
   balances: Record<string, { balance: number; stakedBalance: number; escrowedBalance: number }>;

@@ -8,7 +8,34 @@ import {
   isMetalCurrency,
   syncExchangeDeltaToOverallAccount,
 } from './banking';
-import { SimpleOrderBook, type BookOrder, type OrderBookAssetConfig } from './orderBook';
+import { SimpleOrderBook, roundToStep, type BookOrder, type OrderBookAssetConfig } from './orderBook';
+
+interface AmbientTradePrint {
+  id: string;
+  symbol: TradeableSymbol;
+  side: 'buy' | 'sell';
+  quantity: number;
+  unit_price_delta: number;
+  gross_delta: number;
+  is_private: number;
+  traderLabel: string;
+  created_at: string;
+}
+
+const AMBIENT_TAPE_MAX = 80;
+const ambientTape: AmbientTradePrint[] = [];
+const DESK_LABELS = [
+  'Floor Desk #04',
+  'Liquidity MM',
+  'Desk #11',
+  'Desk #19',
+  'Arbitrage #07',
+  'Reserve Desk',
+];
+const PULSE_POOL: TradeableSymbol[] = [
+  'GOLD', 'SILVER', 'BRONZE',
+  'ELM', 'ELM', 'OHM', 'OHM', 'PRV', 'PRV',
+];
 
 const BOOK_CONFIGS: Record<TradeableSymbol, OrderBookAssetConfig> = {
   GOLD: { symbol: 'GOLD', pair: 'GOLD/DELTA', pricePrecision: 0.01, qtyPrecision: 0.1, baseOrderQty: 2 },
@@ -1578,7 +1605,7 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
     );
   }
 
-  // Redact PRV counterparty identity in shared trade feeds
+  // Merge real student trades with ambient live prints (ambient prints never touch sim_trades)
   const recentTradesRaw = await db.all<{
     id: string;
     symbol: string;
@@ -1589,6 +1616,16 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
     is_private: number;
     created_at: string;
   }>('SELECT id, symbol, side, quantity, unit_price_delta, gross_delta, is_private, created_at FROM sim_trades ORDER BY created_at DESC LIMIT 40');
+
+  const mergedTrades = [
+    ...recentTradesRaw.map((t) => ({
+      ...t,
+      traderLabel: t.is_private ? 'Private' : 'Market',
+    })),
+    ...ambientTape,
+  ]
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    .slice(0, 40);
 
   const prvQuote = await getPrvQuote(db);
 
@@ -1607,9 +1644,253 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
     ohmUnlocks,
     openOrders,
     myTrades,
-    recentTrades: recentTradesRaw.map((t) => ({
-      ...t,
-      traderLabel: t.is_private ? 'Private' : 'Market',
-    })),
+    recentTrades: mergedTrades,
   };
+}
+
+/**
+ * Generates realistic real-time market pulses across 1–3 securities per tick,
+ * updating spot prices, active candle OHLCV, crossing any resting student limit orders,
+ * and pushing ambient prints onto an in-memory ring buffer (never polluting sim_trades).
+ */
+export async function simulateLiveMarketPulse(
+  dbOrClient: DbClient | DatabaseSync,
+  options: { force?: boolean; count?: number } = {}
+): Promise<{ skipped: boolean; pulseCount: number; trades: AmbientTradePrint[] }> {
+  const db = asDbClient(dbOrClient);
+  const cfg = await db.get<SimConfigRow>("SELECT * FROM sim_config WHERE id = 'main'");
+  if (!cfg) return { skipped: true, pulseCount: 0, trades: [] };
+  if (cfg.paused && !options.force) return { skipped: true, pulseCount: 0, trades: [] };
+
+  const desired =
+    options.count && Number.isFinite(options.count)
+      ? Math.max(1, Math.min(TRADEABLE_SYMBOLS.length, Math.round(options.count)))
+      : 1 + Math.floor(Math.random() * 3);
+
+  const picked = new Set<TradeableSymbol>();
+  let guard = 0;
+  while (picked.size < desired && guard < 30) {
+    picked.add(PULSE_POOL[Math.floor(Math.random() * PULSE_POOL.length)]);
+    guard += 1;
+  }
+
+  const now = new Date().toISOString();
+  const generated: AmbientTradePrint[] = [];
+
+  for (const sym of picked) {
+    const print = await db.transaction(async (tx) => {
+      const asset = await tx.get<SimAssetRow>('SELECT * FROM sim_assets WHERE symbol = ?', sym);
+      if (!asset) return null;
+
+      const prevPrice = Number(asset.current_price);
+      const anchor = Number(asset.anchor_price);
+      const isMetal = asset.asset_class === 'metal';
+      const bookCfg = BOOK_CONFIGS[sym];
+
+      // Realistic micro-step: metals move softly, digital currencies move faster
+      const amp = isMetal ? 0.0004 + Math.random() * 0.0014 : 0.0012 + Math.random() * 0.0043;
+      const dir = Math.random() < 0.5 ? -1 : 1;
+      const meanRev = anchor > 0 ? -0.015 * ((prevPrice - anchor) / anchor) : 0;
+      const sentDrift = 0.0004 * Number(cfg.sentiment_s ?? 0);
+      const pctMove = dir * amp + meanRev + sentDrift;
+
+      const minBound = Math.max(0.05, anchor * 0.45);
+      const maxBound = Math.max(minBound + 0.05, anchor * 2.2);
+      const nextPrice = round4(clamp(prevPrice * (1 + pctMove), minBound, maxBound));
+
+      const qty = Math.max(
+        bookCfg.qtyPrecision,
+        roundToStep(bookCfg.baseOrderQty * (0.2 + Math.random() * 1.4), bookCfg.qtyPrecision)
+      );
+      const side: 'buy' | 'sell' = nextPrice >= prevPrice ? 'buy' : 'sell';
+
+      await tx.run(
+        `UPDATE sim_assets
+         SET prev_price = current_price,
+             current_price = ?,
+             last_24h_volume = last_24h_volume + ?,
+             updated_at = ?
+         WHERE symbol = ?`,
+        nextPrice,
+        round4(qty),
+        now,
+        sym
+      );
+
+      // Update latest candlestick OHLCV smoothly
+      const latestCandle = await tx.get<{
+        id: string;
+        high_price: number;
+        low_price: number;
+      }>('SELECT id, high_price, low_price FROM sim_price_candles WHERE symbol = ? ORDER BY tick_index DESC LIMIT 1', sym);
+      if (latestCandle) {
+        const hi = round4(Math.max(Number(latestCandle.high_price), nextPrice));
+        const lo = round4(Math.min(Number(latestCandle.low_price), nextPrice));
+        await tx.run(
+          'UPDATE sim_price_candles SET high_price = ?, low_price = ?, close_price = ?, sim_volume = sim_volume + ? WHERE id = ?',
+          hi,
+          lo,
+          nextPrice,
+          round4(qty),
+          latestCandle.id
+        );
+      }
+
+      // Organically fill any resting student limit orders crossed by nextPrice
+      const crossed = await tx.all<{
+        id: string;
+        owner_account: string;
+        side: 'BUY' | 'SELL';
+        price: number;
+        quantity: number;
+        remaining: number;
+        reserved_delta: number;
+        reserved_asset: number;
+      }>(
+        `SELECT id, owner_account, side, price, quantity, remaining, reserved_delta, reserved_asset
+         FROM sim_open_orders
+         WHERE symbol = ? AND status IN ('OPEN', 'PARTIALLY_FILLED')
+           AND ((side = 'BUY' AND price >= ?) OR (side = 'SELL' AND price <= ?))
+         ORDER BY numeric_order_id ASC`,
+        sym,
+        nextPrice,
+        nextPrice
+      );
+
+      let protocolFeeRate = new Decimal(0);
+      if (sym === 'OHM') protocolFeeRate = new Decimal(0.01);
+      else if (sym === 'PRV') protocolFeeRate = new Decimal(0.01 + 0.03 * Number(cfg.traffic_t));
+
+      for (const ord of crossed) {
+        const fillQty = new Decimal(ord.remaining);
+        if (fillQty.lte(0)) continue;
+        const limitP = new Decimal(ord.price);
+        const gross = fillQty.mul(limitP);
+        const entryTax = !isMetal && ord.side === 'BUY' ? gross.mul(0.01) : new Decimal(0);
+        const protoFee = fillQty.mul(protocolFeeRate);
+
+        await tx.run(
+          "UPDATE sim_open_orders SET filled_quantity = quantity, remaining = 0, status = 'FILLED', updated_at = ? WHERE id = ?",
+          now,
+          ord.id
+        );
+
+        if (ord.side === 'BUY') {
+          const bDelta = await ensureSimUserBalance(tx, ord.owner_account, 'DELTA');
+          const bAsset = await ensureSimUserBalance(tx, ord.owner_account, sym);
+          const reserved = new Decimal(ord.reserved_delta);
+          const cost = gross.plus(entryTax);
+          const refund = Decimal.max(0, reserved.minus(cost));
+          const nextAvailDelta = round4(new Decimal(bDelta.balance).plus(refund));
+          const nextEscrowDelta = round4(Decimal.max(0, new Decimal(bDelta.escrowedBalance).minus(reserved)));
+          await tx.run(
+            "UPDATE sim_user_balances SET balance = ?, escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+            nextAvailDelta,
+            nextEscrowDelta,
+            now,
+            ord.owner_account
+          );
+          if (refund.gt(0.0001)) {
+            await syncExchangeDeltaToOverallAccount(
+              tx,
+              ord.owner_account,
+              nextAvailDelta,
+              round4(refund),
+              `Limit BUY refund (${sym} @ Δ${round4(limitP)})`
+            );
+          }
+          await tx.run(
+            'UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
+            round4(new Decimal(bAsset.balance).plus(fillQty.minus(protoFee))),
+            now,
+            ord.owner_account,
+            sym
+          );
+          if (entryTax.gt(0)) {
+            await tx.run(
+              "UPDATE sim_treasuries SET balance = balance + ?, updated_at = ? WHERE account_key = 'SYSTEM_DELTA_TAX_TREASURY'",
+              round4(entryTax),
+              now
+            );
+          }
+        } else {
+          const bAsset = await ensureSimUserBalance(tx, ord.owner_account, sym);
+          const bDelta = await ensureSimUserBalance(tx, ord.owner_account, 'DELTA');
+          const netProceeds = fillQty.minus(protoFee).mul(limitP);
+          await tx.run(
+            'UPDATE sim_user_balances SET escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = ?',
+            round4(Decimal.max(0, new Decimal(bAsset.escrowedBalance).minus(fillQty))),
+            now,
+            ord.owner_account,
+            sym
+          );
+          const nextSellerDelta = round4(new Decimal(bDelta.balance).plus(netProceeds));
+          await tx.run(
+            "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+            nextSellerDelta,
+            now,
+            ord.owner_account
+          );
+          await syncExchangeDeltaToOverallAccount(
+            tx,
+            ord.owner_account,
+            nextSellerDelta,
+            round4(netProceeds),
+            `Limit SELL filled: ${round4(fillQty)} ${sym} @ Δ${round4(limitP)}`
+          );
+        }
+
+        if (protoFee.gt(0)) {
+          const target = sym === 'OHM' ? 'OHM_MAIN_WALLET' : 'PRV_MARKET_MAKER_TREASURY';
+          await tx.run(
+            'UPDATE sim_treasuries SET balance = balance + ?, updated_at = ? WHERE account_key = ?',
+            round4(protoFee),
+            now,
+            target
+          );
+        }
+
+        await tx.run(
+          `INSERT INTO sim_trades (id, account_number, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, is_private, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `trd-${crypto.randomUUID()}`,
+          ord.owner_account,
+          sym,
+          ord.side.toLowerCase(),
+          round4(fillQty),
+          round4(limitP),
+          round4(gross),
+          round4(entryTax),
+          round4(protoFee),
+          sym,
+          sym === 'PRV' ? 1 : 0,
+          now
+        );
+      }
+
+      const ambient: AmbientTradePrint = {
+        id: `amb-${crypto.randomBytes(6).toString('hex')}`,
+        symbol: sym,
+        side,
+        quantity: round4(qty),
+        unit_price_delta: nextPrice,
+        gross_delta: round4(qty * nextPrice),
+        is_private: sym === 'PRV' ? 1 : 0,
+        traderLabel: sym === 'PRV' ? 'Private' : DESK_LABELS[Math.floor(Math.random() * DESK_LABELS.length)],
+        created_at: now,
+      };
+      return ambient;
+    });
+
+    if (print) {
+      ambientTape.unshift(print);
+      generated.push(print);
+    }
+  }
+
+  if (ambientTape.length > AMBIENT_TAPE_MAX) {
+    ambientTape.length = AMBIENT_TAPE_MAX;
+  }
+
+  return { skipped: false, pulseCount: generated.length, trades: generated };
 }

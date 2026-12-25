@@ -9,7 +9,7 @@ import {
   resolveDatabasePath,
 } from './db';
 import { tickAuctions } from './market';
-import { advanceSimTick, processPrvQueueAndOhmUnlocks } from './marketSim';
+import { advanceSimTick, processPrvQueueAndOhmUnlocks, simulateLiveMarketPulse } from './marketSim';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const HOST = process.env.HOST ?? '0.0.0.0';
@@ -84,6 +84,21 @@ async function main() {
       });
   }, 15 * 60_000);
 
+  // Warm up live exchange tape on startup, then stream real-time market pulses every 3.5s
+  simulateLiveMarketPulse(db, { count: 4 }).catch((err) =>
+    console.error('Initial market pulse error:', err)
+  );
+  let simPulseRunning = false;
+  const simPulseTimer = setInterval(() => {
+    if (simPulseRunning) return;
+    simPulseRunning = true;
+    simulateLiveMarketPulse(db)
+      .catch((err) => console.error('Market pulse error:', err))
+      .finally(() => {
+        simPulseRunning = false;
+      });
+  }, 3500);
+
   // Serve built frontend in production when dist/ exists
   const distDir = path.join(process.cwd(), 'dist');
   if (fs.existsSync(distDir)) {
@@ -124,6 +139,7 @@ async function main() {
     clearInterval(expirationTimer);
     clearInterval(simQueueTimer);
     clearInterval(simTickTimer);
+    clearInterval(simPulseTimer);
     server.close(() => {
       db.close().finally(() => process.exit(0));
     });

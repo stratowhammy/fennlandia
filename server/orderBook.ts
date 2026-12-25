@@ -142,11 +142,13 @@ export class SimpleOrderBook {
     const baseQty = this.asset.baseOrderQty;
     const steps = 10;
     const created: BookOrder[] = [];
+    const timeBucket = Math.floor(nowMs / 3000);
 
     for (let i = 1; i <= steps; i++) {
       const pctOffset = i * 0.005; // 0.5% .. 5.0%
       const tierMultiplier = 0.8 + i * 0.14;
-      const qty = Math.max(this.qtyPrecision, roundToStep(baseQty * tierMultiplier, this.qtyPrecision));
+      const jitter = 1 + Math.sin(timeBucket * 1.7 + i * 2.3) * 0.18;
+      const qty = Math.max(this.qtyPrecision, roundToStep(baseQty * tierMultiplier * jitter, this.qtyPrecision));
 
       const bidPrice = clampWithinFivePercent(initialPrice * (1 - pctOffset), initialPrice, this.pricePrecision);
       const askPrice = clampWithinFivePercent(initialPrice * (1 + pctOffset), initialPrice, this.pricePrecision);

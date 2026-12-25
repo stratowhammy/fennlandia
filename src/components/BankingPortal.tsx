@@ -39,6 +39,8 @@ interface BankingPortalProps {
   user: PlatformUser;
   onBack: () => void;
   defaultTab?: 'accounts' | 'verify' | 'banker';
+  activeTab?: 'accounts' | 'verify' | 'banker';
+  onChangeTab?: (tab: 'accounts' | 'verify' | 'banker') => void;
 }
 
 const METALS: MetalCurrency[] = ['BRONZE', 'SILVER', 'GOLD'];
@@ -59,11 +61,23 @@ function playBeep(ok: boolean) {
   }
 }
 
-export const BankingPortal: React.FC<BankingPortalProps> = ({ user, onBack, defaultTab = 'accounts' }) => {
+export const BankingPortal: React.FC<BankingPortalProps> = ({
+  user,
+  onBack,
+  defaultTab = 'accounts',
+  activeTab: activeTabProp,
+  onChangeTab,
+}) => {
   const canOperateBank = user.role === 'admin' || Boolean(user.isBanker);
-  const [tab, setTab] = useState<'accounts' | 'verify' | 'banker'>(
+  const [internalTab, setInternalTab] = useState<'accounts' | 'verify' | 'banker'>(
     defaultTab === 'banker' && canOperateBank ? 'banker' : defaultTab
   );
+  const resolvedProp = activeTabProp === 'banker' && !canOperateBank ? 'accounts' : activeTabProp;
+  const tab = resolvedProp ?? internalTab;
+  const setTab = (next: 'accounts' | 'verify' | 'banker') => {
+    setInternalTab(next);
+    onChangeTab?.(next);
+  };
   const [banks, setBanks] = useState<BankInfo[]>([]);
   const [myData, setMyData] = useState<Awaited<ReturnType<typeof apiGetMyBanking>> | null>(null);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
