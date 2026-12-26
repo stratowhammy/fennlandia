@@ -342,6 +342,7 @@ export function buildBankingAndSimDDL(dialect: 'sqlite' | 'postgres'): string {
       protocol_fee_amount ${num} NOT NULL DEFAULT 0,
       protocol_fee_symbol TEXT NOT NULL,
       is_private INTEGER NOT NULL DEFAULT 0,
+      event_type TEXT NOT NULL DEFAULT 'TRADE',
       created_at TEXT NOT NULL
     );
 
@@ -399,9 +400,33 @@ export function buildBankingAndSimDDL(dialect: 'sqlite' | 'postgres'): string {
       remaining ${num} NOT NULL,
       reserved_delta ${num} NOT NULL DEFAULT 0,
       reserved_asset ${num} NOT NULL DEFAULT 0,
+      leverage ${num} NOT NULL DEFAULT 1,
+      position_side TEXT,
+      take_profit_price ${num},
+      stop_loss_price ${num},
       status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED')),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sim_margin_positions (
+      id TEXT PRIMARY KEY,
+      account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      symbol TEXT NOT NULL,
+      position_side TEXT NOT NULL CHECK (position_side IN ('LONG', 'SHORT')),
+      leverage ${num} NOT NULL,
+      quantity ${num} NOT NULL,
+      entry_price ${num} NOT NULL,
+      initial_margin_delta ${num} NOT NULL,
+      liquidation_price ${num} NOT NULL,
+      take_profit_price ${num},
+      stop_loss_price ${num},
+      status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED', 'LIQUIDATED')),
+      close_price ${num},
+      close_reason TEXT,
+      realized_pnl_delta ${num},
+      created_at TEXT NOT NULL,
+      closed_at TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_bills_current_bank_metal ON bills (current_bank_id, metal, status);
@@ -410,6 +435,7 @@ export function buildBankingAndSimDDL(dialect: 'sqlite' | 'postgres'): string {
     CREATE INDEX IF NOT EXISTS idx_bank_accounts_user ON bank_accounts (account_number);
     CREATE INDEX IF NOT EXISTS idx_sim_candles_sym_tick ON sim_price_candles (symbol, tick_index);
     CREATE INDEX IF NOT EXISTS idx_sim_open_orders_sym_status ON sim_open_orders (symbol, status);
+    CREATE INDEX IF NOT EXISTS idx_sim_margin_pos_acct_status ON sim_margin_positions (account_number, status);
   `;
 }
 

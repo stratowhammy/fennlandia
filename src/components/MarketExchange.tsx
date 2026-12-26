@@ -10,10 +10,12 @@ import { ArrowLeft, ArrowRightLeft, Lock, Shield, TrendingDown, TrendingUp } fro
 import {
   apiBridgeBankMetal,
   apiCancelExchangeOrder,
+  apiCloseMarginPosition,
   apiDownloadCandlesCsv,
   apiElmMerchantPay,
   apiGetOrderBook,
   apiGetSimMarket,
+  apiOptInMargin,
   apiPlaceExchangeOrder,
   apiStakeOhm,
   apiSubmitPrvTransfer,
@@ -32,13 +34,13 @@ interface MarketExchangeProps {
   onChangeTab?: (tab: 'markets' | 'portfolio' | 'vault') => void;
 }
 
-const SECURITIES: Array<{ symbol: TradeableSymbol; name: string; category: 'Metal-Backed Bill' | 'Digital Currency'; note: string }> = [
-  { symbol: 'GOLD', name: 'Gold Coin Certificate', category: 'Metal-Backed Bill', note: '1:1 backed by physical GOLD coins • 0% trade tax' },
-  { symbol: 'SILVER', name: 'Silver Coin Certificate', category: 'Metal-Backed Bill', note: '1:1 backed by physical SILVER coins • 0% trade tax' },
-  { symbol: 'BRONZE', name: 'Bronze Coin Certificate', category: 'Metal-Backed Bill', note: '1:1 backed by physical BRONZE coins • 0% trade tax' },
-  { symbol: 'ELM', name: 'Elm Transactional', category: 'Digital Currency', note: '0.50%/day TWAB yield • 1% Δ buy tax' },
-  { symbol: 'OHM', name: 'Ohm Staking Reserve', category: 'Digital Currency', note: '0.30%/day staking • 1% OHM fee • 1% Δ buy tax' },
-  { symbol: 'PRV', name: 'Private Currency', category: 'Digital Currency', note: 'Redacted tape • 1–4% PRV fee • 1% Δ buy tax' },
+const SECURITIES: Array<{ symbol: TradeableSymbol; name: string; category: 'Metals' | 'Digital Currency'; note: string }> = [
+  { symbol: 'GOLD', name: 'Gold', category: 'Metals', note: 'Precious metal • 0% trade tax' },
+  { symbol: 'SILVER', name: 'Silver', category: 'Metals', note: 'Precious metal • 0% trade tax' },
+  { symbol: 'BRONZE', name: 'Bronze', category: 'Metals', note: 'Precious metal • 0% trade tax' },
+  { symbol: 'ELM', name: 'Elm Transactional', category: 'Digital Currency', note: '0.50%/day avg-balance yield • 1% Δ buy tax' },
+  { symbol: 'OHM', name: 'Ohm Staking Reserve', category: 'Digital Currency', note: '0.30%/day staking reward • 1% fee • 1% Δ buy tax' },
+  { symbol: 'PRV', name: 'Private Currency', category: 'Digital Currency', note: 'Private transfers • 1–4% fee • 1% Δ buy tax' },
 ];
 
 const NATIONAL_BANK_ID = 'bank-national-reserve';
@@ -81,24 +83,50 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
     setInternalNavTab(next);
     onChangeTab?.(next);
   };
+  const [exchangeViewMode, setExchangeViewMode] = useState<'full' | 'simple'>(() => {
+    try {
+      return localStorage.getItem('fenn_exchange_view_mode') === 'simple' ? 'simple' : 'full';
+    } catch {
+      return 'full';
+    }
+  });
+  const toggleExchangeViewMode = (mode: 'full' | 'simple') => {
+    setExchangeViewMode(mode);
+    try {
+      localStorage.setItem('fenn_exchange_view_mode', mode);
+    } catch {
+      /* ignore */
+    }
+  };
   const [market, setMarket] = useState<SimMarketOverview | null>(null);
   const [selected, setSelected] = useState<TradeableSymbol>('GOLD');
   const [book, setBook] = useState<TransparentOrderBook | null>(null);
   const [search, setSearch] = useState('');
-  const [catFilter, setCatFilter] = useState<'ALL' | 'Metal-Backed Bill' | 'Digital Currency'>('ALL');
-  const [subTab, setSubTab] = useState<'tape' | 'open-orders' | 'my-trades'>('tape');
+  const [catFilter, setCatFilter] = useState<'ALL' | 'Metals' | 'Digital Currency'>('ALL');
+  const [subTab, setSubTab] = useState<'tape' | 'open-positions' | 'open-orders' | 'my-trades'>('tape');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [flashMap, setFlashMap] = useState<Record<string, 'up' | 'down'>>({});
   const prevPricesRef = useRef<Record<string, number>>({});
+  const seenLiqIdsRef = useRef<Set<string>>(new Set());
   const lastFitKeyRef = useRef<string>('');
   const selectedRef = useRef<TradeableSymbol>('GOLD');
   selectedRef.current = selected;
 
-  // Order Entry Ticket state
+  // Order Entry Ticket state (Market is default, Spot UI is default)
+  const [orderUiMode, setOrderUiMode] = useState<'spot' | 'margin'>('spot');
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
-  const [orderType, setOrderType] = useState<'LIMIT' | 'MARKET'>('LIMIT');
+  const [marginSide, setMarginSide] = useState<'LONG' | 'SHORT'>('LONG');
+  const [orderType, setOrderType] = useState<'LIMIT' | 'MARKET'>('MARKET');
   const [limitPrice, setLimitPrice] = useState<string>('');
   const [qty, setQty] = useState<number>(1);
+  const [leverage, setLeverage] = useState<number>(1);
+  const [tpPrice, setTpPrice] = useState<string>('');
+  const [slPrice, setSlPrice] = useState<string>('');
+
+  // Margin Opt-In Modal state
+  const [showMarginModal, setShowMarginModal] = useState(false);
+  const [marginAckChecked, setMarginAckChecked] = useState(false);
+  const [marginOptInBusy, setMarginOptInBusy] = useState(false);
 
   // Chart Overlay Toggles & Hovered Bar state
   const [smaOn, setSmaOn] = useState<Record<number, boolean>>({ 20: true, 50: false, 100: false, 200: false });
@@ -123,11 +151,16 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
   const [elmAmt, setElmAmt] = useState(5);
   const [elmItem, setElmItem] = useState('Classroom Reward');
 
-  // Lightweight-charts refs
+  // Lightweight-charts refs (Full & Simple)
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const overlaySeriesRef = useRef<Array<ISeriesApi<'Line'>>>([]);
+
+  const simpleChartContainerRef = useRef<HTMLDivElement | null>(null);
+  const simpleChartRef = useRef<IChartApi | null>(null);
+  const simpleAreaSeriesRef = useRef<ISeriesApi<'Area'> | null>(null);
+  const [hoveredSimplePrice, setHoveredSimplePrice] = useState<{ time: number; value: number } | null>(null);
 
   const flash = (kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
@@ -157,6 +190,21 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
         });
       }, 650);
     }
+    // Detect newly triggered LIQUIDATION events
+    const liqTrades = (m.myTrades ?? []).filter((t) => t.event_type === 'LIQUIDATION');
+    if (!silent && seenLiqIdsRef.current.size === 0) {
+      for (const lt of liqTrades) seenLiqIdsRef.current.add(lt.id);
+    } else {
+      for (const lt of liqTrades) {
+        if (!seenLiqIdsRef.current.has(lt.id)) {
+          seenLiqIdsRef.current.add(lt.id);
+          flash(
+            'err',
+            `LIQUIDATION ALERT: Your ${lt.symbol} position was liquidated at Δ${Number(lt.unit_price_delta).toFixed(2)}.`
+          );
+        }
+      }
+    }
     setMarket(m);
     if (selectedRef.current === sym) {
       setBook(b);
@@ -184,6 +232,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
 
   useEffect(() => {
     setHoveredCandle(null);
+    setHoveredSimplePrice(null);
     apiGetOrderBook(selected)
       .then((b) => {
         setBook(b);
@@ -199,9 +248,9 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
     [market?.candles, selected]
   );
 
-  // Build / update TradingView Lightweight Charts Candlestick chart
+  // Build / update TradingView Lightweight Charts Candlestick chart (Full Terminal)
   useEffect(() => {
-    if (navTab !== 'markets' || !chartContainerRef.current) return;
+    if (exchangeViewMode !== 'full' || navTab !== 'markets' || !chartContainerRef.current) return;
     const container = chartContainerRef.current;
 
     if (!chartRef.current) {
@@ -266,12 +315,12 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
       };
     }
     return undefined;
-  }, [navTab]);
+  }, [navTab, exchangeViewMode]);
 
   useEffect(() => {
     const chart = chartRef.current;
     const cSeries = candleSeriesRef.current;
-    if (!chart || !cSeries || activeCandles.length === 0) return;
+    if (exchangeViewMode !== 'full' || !chart || !cSeries || activeCandles.length === 0) return;
 
     // Build strictly monotonic UTC timestamps from candle created_at
     let lastTs = 0;
@@ -312,12 +361,99 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
         overlaySeriesRef.current.push(upLine, loLine);
       }
     }
-    const fitKey = `${navTab}:${selected}`;
+    const fitKey = `${exchangeViewMode}:${navTab}:${selected}`;
     if (lastFitKeyRef.current !== fitKey) {
       chart.timeScale().fitContent();
       lastFitKeyRef.current = fitKey;
     }
-  }, [activeCandles, smaOn, bbOn, navTab, selected]);
+  }, [activeCandles, smaOn, bbOn, navTab, selected, exchangeViewMode]);
+
+  // Build / update Simplified Area Price Chart (Simple View)
+  useEffect(() => {
+    if (exchangeViewMode !== 'simple' || !simpleChartContainerRef.current) return;
+    const container = simpleChartContainerRef.current;
+
+    if (!simpleChartRef.current) {
+      const chart = createChart(container, {
+        width: container.clientWidth || 640,
+        height: 260,
+        layout: {
+          background: { type: ColorType.Solid, color: '#131722' },
+          textColor: '#8b95ad',
+        },
+        grid: {
+          vertLines: { color: '#1e2536' },
+          horzLines: { color: '#1e2536' },
+        },
+        crosshair: { mode: 0 },
+        rightPriceScale: { borderColor: '#242b3d' },
+        timeScale: { borderColor: '#242b3d', timeVisible: true },
+      });
+      const areaSeries = chart.addAreaSeries({
+        lineColor: '#16c784',
+        topColor: 'rgba(22, 199, 132, 0.28)',
+        bottomColor: 'rgba(22, 199, 132, 0.02)',
+        lineWidth: 2,
+      });
+      simpleChartRef.current = chart;
+      simpleAreaSeriesRef.current = areaSeries;
+
+      chart.subscribeCrosshairMove((param) => {
+        if (!param.time || !simpleAreaSeriesRef.current) {
+          setHoveredSimplePrice(null);
+          return;
+        }
+        const data = param.seriesData.get(simpleAreaSeriesRef.current) as
+          | { time: number; value: number }
+          | undefined;
+        if (data && typeof data.value === 'number') {
+          setHoveredSimplePrice({ time: Number(data.time), value: data.value });
+        } else {
+          setHoveredSimplePrice(null);
+        }
+      });
+
+      const onResize = () => {
+        if (simpleChartRef.current && container) {
+          simpleChartRef.current.applyOptions({ width: container.clientWidth || 640 });
+        }
+      };
+      window.addEventListener('resize', onResize);
+      return () => {
+        window.removeEventListener('resize', onResize);
+        chart.remove();
+        simpleChartRef.current = null;
+        simpleAreaSeriesRef.current = null;
+      };
+    }
+    return undefined;
+  }, [exchangeViewMode]);
+
+  useEffect(() => {
+    const chart = simpleChartRef.current;
+    const areaSeries = simpleAreaSeriesRef.current;
+    if (exchangeViewMode !== 'simple' || !chart || !areaSeries || activeCandles.length === 0) return;
+
+    let lastTs = 0;
+    const mapped = activeCandles.map((c, idx) => {
+      const parsed = c.created_at ? Math.floor(Date.parse(c.created_at) / 1000) : NaN;
+      const raw = Number.isFinite(parsed) && parsed > 0 ? parsed : Math.floor(Date.now() / 1000) - (activeCandles.length - idx) * 900;
+      const ts = raw > lastTs ? raw : lastTs + 60;
+      lastTs = ts;
+      return {
+        time: ts as UTCTimestamp,
+        value: Number(c.close_price),
+      };
+    });
+    const isUp = mapped.length < 2 || mapped[mapped.length - 1].value >= mapped[0].value;
+    areaSeries.applyOptions({
+      lineColor: isUp ? '#16c784' : '#ea3943',
+      topColor: isUp ? 'rgba(22, 199, 132, 0.28)' : 'rgba(234, 57, 67, 0.28)',
+      bottomColor: isUp ? 'rgba(22, 199, 132, 0.02)' : 'rgba(234, 57, 67, 0.02)',
+    });
+    areaSeries.setData(mapped);
+    chart.timeScale().fitContent();
+  }, [activeCandles, selected, exchangeViewMode]);
 
   const navValue = useMemo(() => {
     if (!market) return 0;
@@ -329,6 +465,15 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
       const units = (b?.balance ?? 0) + (b?.stakedBalance ?? 0) + (b?.escrowedBalance ?? 0);
       total += units * Number(a?.current_price ?? 0);
     }
+    for (const pos of market.openPositions ?? []) {
+      const a = market.assets.find((x) => x.symbol === pos.symbol);
+      const spot = Number(a?.current_price ?? pos.entry_price);
+      const pnl =
+        pos.position_side === 'LONG'
+          ? (spot - Number(pos.entry_price)) * Number(pos.quantity)
+          : (Number(pos.entry_price) - spot) * Number(pos.quantity);
+      total += Math.max(0, Number(pos.initial_margin_delta) + pnl);
+    }
     return total;
   }, [market]);
 
@@ -339,11 +484,63 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
     return true;
   });
 
+  const marginEnabled = Boolean(market?.marginEnabled ?? user.marginEnabled);
+  const inMarginUi = exchangeViewMode === 'full' && marginEnabled && orderUiMode === 'margin';
   const midPrice = Number(activeAsset?.current_price ?? 0);
   const priceForEst = orderType === 'LIMIT' ? Number(limitPrice) || midPrice : midPrice;
   const estGross = priceForEst * qty;
-  const isMetal = activeMeta.category === 'Metal-Backed Bill';
-  const estTax = !isMetal && side === 'BUY' ? estGross * 0.01 : 0;
+  const isMetal = activeMeta.category === 'Metals';
+  const effectiveLeverage = inMarginUi ? leverage : 1;
+  const effectiveSide: 'BUY' | 'SELL' =
+    exchangeViewMode === 'full'
+      ? inMarginUi
+        ? marginSide === 'LONG'
+          ? 'BUY'
+          : 'SELL'
+        : side
+      : side;
+  const isShortMode = inMarginUi && marginSide === 'SHORT';
+  const estTax = !isMetal && effectiveSide === 'BUY' ? estGross * 0.01 : 0;
+  const estInitialMargin = estGross / effectiveLeverage;
+  const estLiqPrice =
+    inMarginUi && priceForEst > 0
+      ? isShortMode
+        ? priceForEst * (1 + 0.95 / effectiveLeverage)
+        : effectiveLeverage > 1
+          ? priceForEst * (1 - 0.95 / effectiveLeverage)
+          : null
+      : null;
+
+  const parsedTp = tpPrice.trim() ? Number(tpPrice) : null;
+  const parsedSl = slPrice.trim() ? Number(slPrice) : null;
+  const tpSlActive = exchangeViewMode === 'full' && (inMarginUi || side === 'BUY');
+  let tpSlError: string | null = null;
+  if (tpSlActive && priceForEst > 0) {
+    if (parsedTp !== null) {
+      if (!Number.isFinite(parsedTp) || parsedTp <= 0) tpSlError = 'Take Profit must be positive.';
+      else if (!isShortMode && parsedTp <= priceForEst) tpSlError = 'Long TP must be greater than entry price.';
+      else if (isShortMode && parsedTp >= priceForEst) tpSlError = 'Short TP must be less than entry price.';
+    }
+    if (!tpSlError && parsedSl !== null) {
+      if (!Number.isFinite(parsedSl) || parsedSl <= 0) tpSlError = 'Stop Loss must be positive.';
+      else if (!isShortMode && parsedSl >= priceForEst) tpSlError = 'Long SL must be less than entry price.';
+      else if (isShortMode && parsedSl <= priceForEst) tpSlError = 'Short SL must be greater than entry price.';
+    }
+  }
+
+  const estProfitDelta =
+    tpSlActive && priceForEst > 0 && parsedTp !== null && Number.isFinite(parsedTp) && (isShortMode ? parsedTp < priceForEst : parsedTp > priceForEst)
+      ? (isShortMode ? priceForEst - parsedTp : parsedTp - priceForEst) * qty
+      : null;
+  const estProfitPct =
+    estProfitDelta !== null && estInitialMargin > 0 ? (estProfitDelta / estInitialMargin) * 100 : null;
+
+  const estLossDelta =
+    tpSlActive && priceForEst > 0 && parsedSl !== null && Number.isFinite(parsedSl) && parsedSl > 0 && (isShortMode ? parsedSl > priceForEst : parsedSl < priceForEst)
+      ? (isShortMode ? parsedSl - priceForEst : priceForEst - parsedSl) * qty
+      : null;
+  const estLossPct =
+    estLossDelta !== null && estInitialMargin > 0 ? (estLossDelta / estInitialMargin) * 100 : null;
 
   const high24 = activeCandles.length ? Math.max(...activeCandles.map((c) => Number(c.high_price))) : midPrice;
   const low24 = activeCandles.length ? Math.min(...activeCandles.map((c) => Number(c.low_price))) : midPrice;
@@ -359,26 +556,62 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
   const barDiff = barClose - barOpen;
   const barPct = barOpen > 0 ? (barDiff / barOpen) * 100 : 0;
 
-  const handleSubmitOrder = async (e: React.FormEvent) => {
+  const handleSubmitOrder = async (e: React.FormEvent, overrideType?: 'LIMIT' | 'MARKET') => {
     e.preventDefault();
+    const effectiveType = overrideType ?? orderType;
+    const isSimple = exchangeViewMode === 'simple';
+    if (!isSimple && tpSlError) {
+      flash('err', tpSlError);
+      return;
+    }
+    const orderSide = isSimple ? side : effectiveSide;
+    const useMarginPayload = !isSimple && (inMarginUi || (side === 'BUY' && (parsedTp !== null || parsedSl !== null)));
     try {
       const res = await apiPlaceExchangeOrder({
         symbol: selected,
-        side,
-        type: orderType,
-        price: orderType === 'LIMIT' ? Number(limitPrice) : undefined,
+        side: orderSide,
+        type: effectiveType,
+        price: effectiveType === 'LIMIT' ? Number(limitPrice) : undefined,
         quantity: qty,
         enforceBand: true,
+        ...(useMarginPayload
+          ? {
+              leverage: effectiveLeverage,
+              positionSide: isShortMode ? 'SHORT' : 'LONG',
+              takeProfitPrice: parsedTp,
+              stopLossPrice: parsedSl,
+            }
+          : {}),
       });
       flash(
         'ok',
         res.filledQuantity > 0
-          ? `${side} filled ${res.filledQuantity} ${selected} @ Δ${res.lastPrice.toFixed(2)} (tax: Δ${res.entryTaxDelta.toFixed(2)}, fee: ${res.protocolFeeAmount.toFixed(4)} ${selected}).`
-          : `Limit ${side} order #${res.order.orderId} resting on book @ Δ${res.order.price.toFixed(2)}.`
+          ? `${isShortMode ? 'SHORT' : orderSide} filled ${res.filledQuantity} ${selected} @ Δ${res.lastPrice.toFixed(2)} (tax: Δ${res.entryTaxDelta.toFixed(2)}, fee: ${res.protocolFeeAmount.toFixed(4)} ${selected}).`
+          : `Limit ${isShortMode ? 'SHORT' : orderSide} order #${res.order.orderId} placed at Δ${res.order.price.toFixed(2)}.`
       );
+      if (!isSimple) {
+        setTpPrice('');
+        setSlPrice('');
+      }
       await loadMarket();
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Order rejected.');
+    }
+  };
+
+  const handleAcceptMargin = async () => {
+    if (!marginAckChecked || marginOptInBusy) return;
+    setMarginOptInBusy(true);
+    try {
+      await apiOptInMargin();
+      setShowMarginModal(false);
+      setMarginAckChecked(false);
+      flash('ok', 'Margin & Leverage (up to 5x) unlocked on Full Terminal!');
+      await loadMarket();
+    } catch (err) {
+      flash('err', err instanceof Error ? err.message : 'Could not enable margin.');
+    } finally {
+      setMarginOptInBusy(false);
     }
   };
 
@@ -425,7 +658,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
           </button>
           <div>
             <div style={{ fontWeight: 800, fontSize: 14 }}>Fennlandia Exchange</div>
-            <div className="small muted">Quoted &amp; Settled in Delta (Δ)</div>
+            <div className="small muted">Prices &amp; Trades in Delta (Δ)</div>
           </div>
         </div>
 
@@ -447,30 +680,48 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div className="view-mode-toggle" role="group" aria-label="Exchange View Mode">
+            <button
+              type="button"
+              className={`view-mode-btn ${exchangeViewMode === 'simple' ? 'active' : ''}`}
+              onClick={() => toggleExchangeViewMode('simple')}
+            >
+              Simple View
+            </button>
+            <button
+              type="button"
+              className={`view-mode-btn ${exchangeViewMode === 'full' ? 'active' : ''}`}
+              onClick={() => toggleExchangeViewMode('full')}
+            >
+              Full Terminal
+            </button>
+          </div>
           <div className="session-pill">
             <span className={`session-dot ${market?.paused ? 'paused' : 'live'}`} />
             <span>Day {market?.dayNumber ?? 1}/140 · {market?.paused ? 'PAUSED' : 'LIVE'}</span>
           </div>
           <span className="mono small muted">#{user.accountNumber}</span>
           <div style={{ padding: '4px 10px', borderRadius: 6, background: '#131722', border: '1px solid #242b3d', fontSize: 12 }}>
-            <span className="muted">NAV: </span>
+            <span className="muted">Total Value: </span>
             <strong className="mono up">Δ{navValue.toFixed(2)}</strong>
           </div>
         </div>
       </header>
 
       {/* Primary Nav — strictly Markets, Portfolio, Vault & Staking (NO News, Stocks, ETFs, or Bonds) */}
-      <nav className="main-nav">
-        <button type="button" className={`nav-tab ${navTab === 'markets' ? 'active' : ''}`} onClick={() => setNavTab('markets')}>
-          Markets (6)
-        </button>
-        <button type="button" className={`nav-tab ${navTab === 'portfolio' ? 'active' : ''}`} onClick={() => setNavTab('portfolio')}>
-          Portfolio
-        </button>
-        <button type="button" className={`nav-tab ${navTab === 'vault' ? 'active' : ''}`} onClick={() => setNavTab('vault')}>
-          Vault &amp; Staking
-        </button>
-      </nav>
+      {exchangeViewMode === 'full' && (
+        <nav className="main-nav">
+          <button type="button" className={`nav-tab ${navTab === 'markets' ? 'active' : ''}`} onClick={() => setNavTab('markets')}>
+            Markets (6)
+          </button>
+          <button type="button" className={`nav-tab ${navTab === 'portfolio' ? 'active' : ''}`} onClick={() => setNavTab('portfolio')}>
+            Portfolio
+          </button>
+          <button type="button" className={`nav-tab ${navTab === 'vault' ? 'active' : ''}`} onClick={() => setNavTab('vault')}>
+            Vault &amp; Staking
+          </button>
+        </nav>
+      )}
 
       <main className="workspace">
         {notice && (
@@ -490,8 +741,229 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
           </div>
         )}
 
+        {/* SIMPLIFIED EXCHANGE VIEW */}
+        {exchangeViewMode === 'simple' && (
+          <div className="simple-grid">
+            <div className="center-col">
+              {/* 6-Security Selector Strip */}
+              <div className="simple-sec-strip">
+                {SECURITIES.map((s) => {
+                  const a = market?.assets.find((x) => x.symbol === s.symbol);
+                  const price = Number(a?.current_price ?? 0);
+                  const chg = a && a.prev_price > 0 ? ((price - a.prev_price) / a.prev_price) * 100 : 0;
+                  return (
+                    <button
+                      key={s.symbol}
+                      type="button"
+                      onClick={() => setSelected(s.symbol)}
+                      className={`simple-sec-card ${selected === s.symbol ? 'active' : ''}`}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ fontSize: 13 }}>{s.symbol}</strong>
+                        <span className={`mono small ${chg >= 0 ? 'up' : 'down'}`}>
+                          {chg >= 0 ? '+' : ''}{chg.toFixed(2)}%
+                        </span>
+                      </div>
+                      <div className="small muted" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {s.name}
+                      </div>
+                      <div className={`mono ${flashMap[s.symbol] ? `price-flash-${flashMap[s.symbol]}` : ''}`} style={{ fontWeight: 700, fontSize: 14 }}>
+                        Δ{price.toFixed(2)}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Simplified Price Graph */}
+              <div className="panel">
+                <div className="tv-chart-header">
+                  <div className="tv-chart-title">
+                    <span style={{ fontWeight: 700 }}>{selected}/Δ</span>
+                    <span className="muted">·</span>
+                    <span className="muted">{activeMeta.name}</span>
+                    <span className={`tv-live-dot ${market?.paused ? 'paused' : 'live'}`} title={market?.paused ? 'Market Paused' : 'Live Market'} />
+                  </div>
+                  <div className="tv-chart-metrics">
+                    <span className="mono" style={{ fontWeight: 700 }}>
+                      Δ{(hoveredSimplePrice ? hoveredSimplePrice.value : midPrice).toFixed(2)}
+                    </span>
+                    <span className={`mono ${chgPct >= 0 ? 'up' : 'down'}`} title="Most current change">
+                      {curDiff >= 0 ? '+' : '-'}Δ{Math.abs(curDiff).toFixed(2)} ({chgPct >= 0 ? '+' : ''}{chgPct.toFixed(2)}%)
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-mini"
+                      onClick={() => simpleChartRef.current?.timeScale().fitContent()}
+                    >
+                      Fit
+                    </button>
+                  </div>
+                </div>
+                <div ref={simpleChartContainerRef} style={{ width: '100%', minHeight: 260 }} />
+              </div>
+
+              {/* Simplified Portfolio */}
+              <div className="panel">
+                <div className="panel-header">
+                  <h3>My Portfolio</h3>
+                  <div style={{ display: 'flex', gap: 14, fontSize: 12 }}>
+                    <span>
+                      <span className="muted">Cash: </span>
+                      <strong className="mono">Δ{(market?.balances.DELTA?.balance ?? 0).toFixed(2)}</strong>
+                    </span>
+                    <span>
+                      <span className="muted">Total Value: </span>
+                      <strong className="mono up">Δ{navValue.toFixed(2)}</strong>
+                    </span>
+                  </div>
+                </div>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Security</th>
+                      <th>Units</th>
+                      <th>Avg Entry (Δ)</th>
+                      <th>Current (Δ)</th>
+                      <th>vs Entry</th>
+                      <th>Value (Δ)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {SECURITIES.map((s) => {
+                      const a = market?.assets.find((x) => x.symbol === s.symbol);
+                      const b = market?.balances[s.symbol];
+                      const totalUnits = (b?.balance ?? 0) + (b?.stakedBalance ?? 0) + (b?.escrowedBalance ?? 0);
+                      const spotPrice = Number(a?.current_price ?? 0);
+                      const avgEntry = market?.avgEntryPrices?.[s.symbol];
+                      const hasEntry = totalUnits > 0 && avgEntry !== undefined && avgEntry > 0;
+                      const entryDiff = hasEntry ? spotPrice - avgEntry : 0;
+                      const entryPct = hasEntry ? (entryDiff / avgEntry) * 100 : 0;
+                      return (
+                        <tr
+                          key={s.symbol}
+                          onClick={() => setSelected(s.symbol)}
+                          style={{ cursor: 'pointer', background: selected === s.symbol ? 'rgba(59, 130, 246, 0.08)' : undefined }}
+                        >
+                          <td className="mono" style={{ fontWeight: 700 }}>{s.symbol}</td>
+                          <td className="mono">{totalUnits.toFixed(2)}</td>
+                          <td className="mono">{hasEntry ? `Δ${avgEntry.toFixed(2)}` : '—'}</td>
+                          <td className="mono">Δ{spotPrice.toFixed(2)}</td>
+                          <td className={`mono ${hasEntry ? (entryDiff >= 0 ? 'up' : 'down') : 'muted'}`}>
+                            {hasEntry
+                              ? `${entryDiff >= 0 ? '+' : '-'}Δ${Math.abs(entryDiff).toFixed(2)} (${entryPct >= 0 ? '+' : ''}${entryPct.toFixed(2)}%)`
+                              : '—'}
+                          </td>
+                          <td className="mono up" style={{ fontWeight: 700 }}>Δ{(totalUnits * spotPrice).toFixed(2)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Right Column: Simplified Market Buy / Sell Ticket */}
+            <div className="right-col">
+              <div className="panel">
+                <div className="panel-header">
+                  <h3>Trade {selected} at Market</h3>
+                  <span className={`badge ${isMetal ? 'badge-metal' : ''}`}>{activeMeta.category}</span>
+                </div>
+                <div className="ticket-sides">
+                  <button type="button" className={`side-btn ${side === 'BUY' ? 'active buy' : ''}`} onClick={() => setSide('BUY')}>
+                    Buy {selected}
+                  </button>
+                  <button type="button" className={`side-btn ${side === 'SELL' ? 'active sell' : ''}`} onClick={() => setSide('SELL')}>
+                    Sell {selected}
+                  </button>
+                </div>
+
+                <form className="ticket-form" onSubmit={(e) => handleSubmitOrder(e, 'MARKET')}>
+                  <div className="ticket-summary">
+                    <div className="summary-line">
+                      <span className="muted">Market Rate</span>
+                      <strong className="mono">Δ{midPrice.toFixed(2)}</strong>
+                    </div>
+                    <div className="summary-line">
+                      <span className="muted">Available</span>
+                      <strong className="mono">
+                        {side === 'BUY'
+                          ? `Δ${(market?.balances.DELTA?.balance ?? 0).toFixed(2)}`
+                          : `${(market?.balances[selected]?.balance ?? 0).toFixed(2)} ${selected}`}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
+                      <span>Quantity ({selected})</span>
+                      <span className="muted">Instant Market Order</span>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      style={{ width: '100%' }}
+                      value={qty}
+                      onChange={(e) => setQty(Math.max(0.1, Number(e.target.value)))}
+                      required
+                    />
+                    <div className="quick-pcts">
+                      {[1, 5, 10].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className="btn-mini"
+                          onClick={() => setQty(preset)}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn-mini"
+                        onClick={() => {
+                          if (side === 'BUY') {
+                            const cash = market?.balances.DELTA?.balance ?? 0;
+                            const mult = isMetal ? 1 : 1.01;
+                            const maxBuy = midPrice > 0 ? Math.floor((cash / (midPrice * mult)) * 100) / 100 : 0;
+                            setQty(Math.max(0.1, maxBuy));
+                          } else {
+                            const avail = market?.balances[selected]?.balance ?? 0;
+                            setQty(Math.max(0.1, Math.floor(avail * 100) / 100));
+                          }
+                        }}
+                      >
+                        Max
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="ticket-summary">
+                    <div className="summary-line">
+                      <span className="muted">Est. Total</span>
+                      <strong className="mono">Δ{(midPrice * qty).toFixed(2)}</strong>
+                    </div>
+                    <div className="summary-line">
+                      <span className="muted">Entry Tax</span>
+                      <strong className="mono">
+                        {isMetal || side === 'SELL' ? '0% (Δ0.00)' : `1% (Δ${(midPrice * qty * 0.01).toFixed(2)})`}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <button type="submit" className={side === 'BUY' ? 'btn-buy' : 'btn-sell'}>
+                    {side === 'BUY' ? 'Buy' : 'Sell'} {selected} at Market
+                  </button>
+                </form>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* MARKETS VIEW — 0xExchange 3-Column Trading Terminal */}
-        {navTab === 'markets' && (
+        {exchangeViewMode === 'full' && navTab === 'markets' && (
           <div className="trade-grid">
             {/* Left Watchlist (6 Securities) */}
             <aside className="panel watchlist-panel">
@@ -508,7 +980,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                 />
                 <select value={catFilter} onChange={(e) => setCatFilter(e.target.value as typeof catFilter)}>
                   <option value="ALL">All Securities (6)</option>
-                  <option value="Metal-Backed Bill">Metal-Backed Bills (3)</option>
+                  <option value="Metals">Metals (3)</option>
                   <option value="Digital Currency">Digital Currencies (3)</option>
                 </select>
               </div>
@@ -644,6 +1116,9 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                     <button type="button" className={`sub-tab ${subTab === 'tape' ? 'active' : ''}`} onClick={() => setSubTab('tape')}>
                       Recent Trades
                     </button>
+                    <button type="button" className={`sub-tab ${subTab === 'open-positions' ? 'active' : ''}`} onClick={() => setSubTab('open-positions')}>
+                      Open Positions ({market?.openPositions?.length ?? 0})
+                    </button>
                     <button type="button" className={`sub-tab ${subTab === 'open-orders' ? 'active' : ''}`} onClick={() => setSubTab('open-orders')}>
                       My Open Orders ({market?.openOrders?.length ?? 0})
                     </button>
@@ -671,7 +1146,83 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                         </tr>
                       ))}
                       {(!market?.recentTrades?.length) && (
-                        <tr><td colSpan={7} className="muted">Waiting for live market prints...</td></tr>
+                        <tr><td colSpan={7} className="muted">Waiting for live trades...</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                )}
+
+                {subTab === 'open-positions' && (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Security</th>
+                        <th>Side / Lev</th>
+                        <th>Qty</th>
+                        <th>Entry (Δ)</th>
+                        <th>Current (Δ)</th>
+                        <th>Margin (Δ)</th>
+                        <th>Liq. Price (Δ)</th>
+                        <th>TP / SL (Δ)</th>
+                        <th>Unrealized PnL</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(market?.openPositions ?? []).map((pos) => {
+                        const a = market?.assets.find((x) => x.symbol === pos.symbol);
+                        const spot = Number(a?.current_price ?? pos.entry_price);
+                        const pnl =
+                          pos.position_side === 'LONG'
+                            ? (spot - Number(pos.entry_price)) * Number(pos.quantity)
+                            : (Number(pos.entry_price) - spot) * Number(pos.quantity);
+                        const pnlPct =
+                          Number(pos.initial_margin_delta) > 0
+                            ? (pnl / Number(pos.initial_margin_delta)) * 100
+                            : 0;
+                        return (
+                          <tr key={pos.id}>
+                            <td className="mono" style={{ fontWeight: 700 }}>{pos.symbol}</td>
+                            <td className={pos.position_side === 'LONG' ? 'up' : 'down'}>
+                              {pos.position_side} {pos.leverage}x
+                            </td>
+                            <td className="mono">{Number(pos.quantity).toFixed(2)}</td>
+                            <td className="mono">Δ{Number(pos.entry_price).toFixed(2)}</td>
+                            <td className="mono">Δ{spot.toFixed(2)}</td>
+                            <td className="mono">Δ{Number(pos.initial_margin_delta).toFixed(2)}</td>
+                            <td className="mono down">
+                              {Number(pos.liquidation_price) > 0 ? `Δ${Number(pos.liquidation_price).toFixed(2)}` : '—'}
+                            </td>
+                            <td className="mono small">
+                              {pos.take_profit_price ? `TP Δ${Number(pos.take_profit_price).toFixed(2)}` : '—'}
+                              {' / '}
+                              {pos.stop_loss_price ? `SL Δ${Number(pos.stop_loss_price).toFixed(2)}` : '—'}
+                            </td>
+                            <td className={`mono ${pnl >= 0 ? 'up' : 'down'}`}>
+                              {pnl >= 0 ? '+' : '-'}Δ{Math.abs(pnl).toFixed(2)} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn-ghost"
+                                onClick={async () => {
+                                  try {
+                                    const r = await apiCloseMarginPosition(pos.id);
+                                    flash('ok', `Closed ${pos.position_side} ${pos.symbol} @ Δ${r.closePrice.toFixed(2)} (PnL: ${r.realizedPnlDelta >= 0 ? '+' : ''}Δ${r.realizedPnlDelta.toFixed(2)}).`);
+                                    await loadMarket();
+                                  } catch (err) {
+                                    flash('err', err instanceof Error ? err.message : 'Failed to close position.');
+                                  }
+                                }}
+                              >
+                                Close
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {(!market?.openPositions?.length) && (
+                        <tr><td colSpan={10} className="muted">No open leveraged or TP/SL positions.</td></tr>
                       )}
                     </tbody>
                   </table>
@@ -719,12 +1270,17 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                 {subTab === 'my-trades' && (
                   <table>
                     <thead>
-                      <tr><th>Security</th><th>Side</th><th>Price (Δ)</th><th>Qty</th><th>Entry Tax (Δ)</th><th>Fee</th></tr>
+                      <tr><th>Security</th><th>Type</th><th>Side</th><th>Price (Δ)</th><th>Qty</th><th>Entry Tax (Δ)</th><th>Fee</th></tr>
                     </thead>
                     <tbody>
                       {(market?.myTrades ?? []).map((t) => (
                         <tr key={t.id}>
                           <td className="mono">{t.symbol}</td>
+                          <td>
+                            <span className={`badge ${t.event_type === 'LIQUIDATION' ? 'down' : ''}`}>
+                              {t.event_type ?? 'TRADE'}
+                            </span>
+                          </td>
                           <td className={t.side === 'buy' ? 'up' : 'down'}>{t.side.toUpperCase()}</td>
                           <td className="mono">Δ{Number(t.unit_price_delta).toFixed(2)}</td>
                           <td className="mono">{Number(t.quantity).toFixed(2)}</td>
@@ -743,7 +1299,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
               <div className="panel">
                 <div className="panel-header">
                   <h3>Order Book (±5%)</h3>
-                  <span className="badge badge-band">Level 2</span>
+                  <span className="badge badge-band">Live Orders</span>
                 </div>
                 <div className="ob-columns">
                   <span>Price (Δ)</span>
@@ -789,29 +1345,117 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
 
               {/* Order Entry Ticket */}
               <div className="panel">
-                <div className="ticket-sides">
-                  <button type="button" className={`side-btn ${side === 'BUY' ? 'active buy' : ''}`} onClick={() => setSide('BUY')}>
-                    Buy {selected}
-                  </button>
-                  <button type="button" className={`side-btn ${side === 'SELL' ? 'active sell' : ''}`} onClick={() => setSide('SELL')}>
-                    Sell {selected}
-                  </button>
+                <div className="panel-header">
+                  <h3>Order Ticket</h3>
+                  {!marginEnabled ? (
+                    <button
+                      type="button"
+                      className="btn-mini"
+                      style={{ borderColor: 'var(--amber)', color: '#fbbf24' }}
+                      onClick={() => setShowMarginModal(true)}
+                    >
+                      Want to increase your returns?
+                    </button>
+                  ) : (
+                    <span className="badge" style={{ borderColor: 'rgba(22,199,132,0.45)', color: '#6ee7b7', background: 'rgba(22,199,132,0.12)' }}>
+                      Margin Enabled
+                    </span>
+                  )}
                 </div>
+
+                {marginEnabled && (
+                  <div style={{ padding: '8px 10px 0', display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      className={`btn-chip ${orderUiMode === 'spot' ? 'active' : ''}`}
+                      style={{ flex: 1, padding: '6px 8px' }}
+                      onClick={() => setOrderUiMode('spot')}
+                    >
+                      Spot (Buy / Sell)
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-chip ${orderUiMode === 'margin' ? 'active' : ''}`}
+                      style={{ flex: 1, padding: '6px 8px' }}
+                      onClick={() => setOrderUiMode('margin')}
+                    >
+                      Margin (Long / Short)
+                    </button>
+                  </div>
+                )}
+
+                {!inMarginUi ? (
+                  <div className="ticket-sides">
+                    <button
+                      type="button"
+                      className={`side-btn ${side === 'BUY' ? 'active buy' : ''}`}
+                      onClick={() => setSide('BUY')}
+                    >
+                      Buy {selected}
+                    </button>
+                    <button
+                      type="button"
+                      className={`side-btn ${side === 'SELL' ? 'active sell' : ''}`}
+                      onClick={() => setSide('SELL')}
+                    >
+                      Sell {selected}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="ticket-sides">
+                    <button
+                      type="button"
+                      className={`side-btn ${marginSide === 'LONG' ? 'active buy' : ''}`}
+                      onClick={() => setMarginSide('LONG')}
+                    >
+                      Long {selected}
+                    </button>
+                    <button
+                      type="button"
+                      className={`side-btn ${marginSide === 'SHORT' ? 'active sell' : ''}`}
+                      onClick={() => setMarginSide('SHORT')}
+                    >
+                      Short {selected}
+                    </button>
+                  </div>
+                )}
 
                 <form className="ticket-form" onSubmit={handleSubmitOrder}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span className="small muted">Order Type</span>
                     <div style={{ display: 'flex', gap: 4 }}>
-                      <button type="button" className={`btn-chip ${orderType === 'LIMIT' ? 'active' : ''}`} onClick={() => setOrderType('LIMIT')}>LIMIT</button>
                       <button type="button" className={`btn-chip ${orderType === 'MARKET' ? 'active' : ''}`} onClick={() => setOrderType('MARKET')}>MARKET</button>
+                      <button type="button" className={`btn-chip ${orderType === 'LIMIT' ? 'active' : ''}`} onClick={() => setOrderType('LIMIT')}>LIMIT</button>
                     </div>
                   </div>
+
+                  {inMarginUi && (
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
+                        <span>Leverage</span>
+                        <span className="mono">{leverage}x (Separate Margin)</span>
+                      </div>
+                      <div className="quick-pcts" style={{ marginTop: 0 }}>
+                        {[1, 2, 3, 4, 5].map((lev) => (
+                          <button
+                            key={lev}
+                            type="button"
+                            className={`btn-chip ${leverage === lev ? 'active' : ''}`}
+                            style={{ flex: 1 }}
+                            onClick={() => setLeverage(lev)}
+                          >
+                            {lev}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {orderType === 'LIMIT' && (
                     <div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
                         <span>Limit Price (Δ)</span>
-                        <span className="muted">±5% Band</span>
+                        <span className="muted">±5% Price Limit</span>
                       </div>
                       <input
                         type="number"
@@ -840,7 +1484,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
                       <span>Quantity ({selected})</span>
                       <span className="muted">
-                        Avail: {side === 'BUY' ? `Δ${(market?.balances.DELTA?.balance ?? 0).toFixed(2)}` : (market?.balances[selected]?.balance ?? 0).toFixed(2)}
+                        Avail: {!inMarginUi && side === 'SELL' ? (market?.balances[selected]?.balance ?? 0).toFixed(2) : `Δ${(market?.balances.DELTA?.balance ?? 0).toFixed(2)}`}
                       </span>
                     </div>
                     <input
@@ -854,19 +1498,82 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                     />
                   </div>
 
+                  {tpSlActive && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <div>
+                        <label className="small muted" style={{ display: 'block', marginBottom: 3 }}>
+                          Take Profit (Δ)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder={isShortMode ? `< ${priceForEst.toFixed(2)}` : `> ${priceForEst.toFixed(2)}`}
+                          style={{ width: '100%' }}
+                          value={tpPrice}
+                          onChange={(e) => setTpPrice(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="small muted" style={{ display: 'block', marginBottom: 3 }}>
+                          Stop Loss (Δ)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder={isShortMode ? `> ${priceForEst.toFixed(2)}` : `< ${priceForEst.toFixed(2)}`}
+                          style={{ width: '100%' }}
+                          value={slPrice}
+                          onChange={(e) => setSlPrice(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {tpSlError && (
+                    <div className="small down" style={{ fontWeight: 600 }}>
+                      {tpSlError}
+                    </div>
+                  )}
+
                   <div className="ticket-summary">
                     <div className="summary-line">
-                      <span className="muted">Est. Gross</span>
+                      <span className="muted">Order Value</span>
                       <strong className="mono">Δ{estGross.toFixed(2)}</strong>
                     </div>
+                    {inMarginUi && (
+                      <div className="summary-line">
+                        <span className="muted">Initial Margin ({effectiveLeverage}x)</span>
+                        <strong className="mono">Δ{estInitialMargin.toFixed(2)}</strong>
+                      </div>
+                    )}
+                    {estLiqPrice !== null && (
+                      <div className="summary-line">
+                        <span className="muted">Est. Liquidation Price</span>
+                        <strong className="mono down">Δ{estLiqPrice.toFixed(2)}</strong>
+                      </div>
+                    )}
+                    {estProfitDelta !== null && estProfitPct !== null && (
+                      <div className="summary-line">
+                        <span className="muted">Est. Profit (TP)</span>
+                        <strong className="mono up">+Δ{estProfitDelta.toFixed(2)} (+{estProfitPct.toFixed(1)}%)</strong>
+                      </div>
+                    )}
+                    {estLossDelta !== null && estLossPct !== null && (
+                      <div className="summary-line">
+                        <span className="muted">Est. Loss (SL)</span>
+                        <strong className="mono down">-Δ{estLossDelta.toFixed(2)} (-{estLossPct.toFixed(1)}%)</strong>
+                      </div>
+                    )}
                     <div className="summary-line">
                       <span className="muted">Entry Tax</span>
-                      <strong className="mono">{isMetal || side === 'SELL' ? '0% (Δ0.00)' : `1% (Δ${estTax.toFixed(2)})`}</strong>
+                      <strong className="mono">{isMetal || effectiveSide === 'SELL' ? '0% (Δ0.00)' : `1% (Δ${estTax.toFixed(2)})`}</strong>
                     </div>
                   </div>
 
-                  <button type="submit" className={side === 'BUY' ? 'btn-buy' : 'btn-sell'}>
-                    Place {orderType} {side} {selected}
+                  <button type="submit" className={(!inMarginUi && side === 'BUY') || (inMarginUi && marginSide === 'LONG') ? 'btn-buy' : 'btn-sell'}>
+                    {inMarginUi
+                      ? `Open ${orderType} ${effectiveLeverage}x ${marginSide} ${selected}`
+                      : `Place ${orderType} ${side} ${selected}`}
                   </button>
                 </form>
               </div>
@@ -875,15 +1582,15 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
         )}
 
         {/* PORTFOLIO VIEW */}
-        {navTab === 'portfolio' && (
+        {exchangeViewMode === 'full' && navTab === 'portfolio' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
               <div className="panel" style={{ padding: 16 }}>
-                <div className="stat-label">Total Portfolio NAV</div>
+                <div className="stat-label">Total Portfolio Value</div>
                 <div className="price-big mono up" style={{ marginTop: 4 }}>Δ{navValue.toFixed(2)}</div>
               </div>
               <div className="panel" style={{ padding: 16 }}>
-                <div className="stat-label">Available Delta Cash</div>
+                <div className="stat-label">Available Cash (Δ)</div>
                 <div className="price-big mono" style={{ marginTop: 4 }}>Δ{(market?.balances.DELTA?.balance ?? 0).toFixed(2)}</div>
               </div>
               <div className="panel" style={{ padding: 16 }}>
@@ -899,9 +1606,9 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                   <tr>
                     <th>Security</th>
                     <th>Type</th>
-                    <th>Liquid</th>
+                    <th>Available</th>
                     <th>Staked</th>
-                    <th>Escrowed</th>
+                    <th>Reserved</th>
                     <th>Avg Entry (Δ)</th>
                     <th>Current Price (Δ)</th>
                     <th>vs Entry</th>
@@ -943,7 +1650,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
             <div className="panel">
               <div className="panel-header">
                 <h3>Pending Limit Orders ({market?.openOrders?.length ?? 0})</h3>
-                <span className="small muted">Resting on Order Book</span>
+                <span className="small muted">Waiting to Fill</span>
               </div>
               <table>
                 <thead>
@@ -1001,14 +1708,14 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
         )}
 
         {/* VAULT & STAKING VIEW */}
-        {navTab === 'vault' && (
+        {exchangeViewMode === 'full' && navTab === 'vault' && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 12 }}>
             <div className="panel" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
               <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <ArrowRightLeft className="w-4 h-4" /> National Reserve Bank Bridge
               </h3>
               <p className="small muted" style={{ margin: 0 }}>
-                Your earned and granted Delta (Δ) is automatically available here and across your overall account. Use this bridge to move paper-backed metal bills (Bronze, Silver, Gold) 1:1 between the bank and exchange.
+                Your earned and granted Delta (Δ) is automatically available here and across your account. Use this bridge to move Bronze, Silver, and Gold 1:1 between your bank and the exchange.
               </p>
               <div style={{ display: 'flex', gap: 8 }}>
                 <select value={bridgeAsset} onChange={(e) => setBridgeAsset(e.target.value)} style={{ flex: 1 }}>
@@ -1053,15 +1760,15 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                 <Lock className="w-4 h-4" /> OHM Staking &amp; ELM Pay
               </h3>
               <div className="small muted">
-                OHM Liquid: <strong>{(market?.balances.OHM?.balance ?? 0).toFixed(2)}</strong> • Staked: <strong>{(market?.balances.OHM?.stakedBalance ?? 0).toFixed(2)}</strong>
+                OHM Available: <strong>{(market?.balances.OHM?.balance ?? 0).toFixed(2)}</strong> • Staked: <strong>{(market?.balances.OHM?.stakedBalance ?? 0).toFixed(2)}</strong>
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input type="number" min={0.1} value={ohmAmt} onChange={(e) => setOhmAmt(Math.max(0.1, Number(e.target.value)))} style={{ width: 80 }} />
                 <button type="button" className="btn-buy" onClick={async () => { try { await apiStakeOhm(ohmAmt); flash('ok', 'Staked OHM.'); await loadMarket(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }}>Stake</button>
-                <button type="button" className="btn-ghost" onClick={async () => { try { await apiUnstakeOhm(ohmAmt); flash('ok', '48h unlock started.'); await loadMarket(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }}>Unstake</button>
+                <button type="button" className="btn-ghost" onClick={async () => { try { await apiUnstakeOhm(ohmAmt); flash('ok', 'Unstaking started (48h wait).'); await loadMarket(); } catch (err) { flash('err', err instanceof Error ? err.message : 'Failed'); } }}>Unstake</button>
               </div>
               <div className="small muted" style={{ borderTop: '1px solid #242b3d', paddingTop: 8 }}>
-                ELM Balance: <strong>{(market?.balances.ELM?.balance ?? 0).toFixed(2)}</strong> (0.50%/day TWAB)
+                ELM Balance: <strong>{(market?.balances.ELM?.balance ?? 0).toFixed(2)}</strong> (0.50%/day avg-balance yield)
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input type="number" min={0.5} value={elmAmt} onChange={(e) => setElmAmt(Math.max(0.5, Number(e.target.value)))} style={{ width: 70 }} />
@@ -1072,12 +1779,60 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
           </div>
         )}
 
+        {showMarginModal && (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 55, padding: 16 }}>
+            <div className="panel" style={{ maxWidth: 480, width: '100%', padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>Want to Increase Your Returns? (Margin &amp; Leverage)</h3>
+              <div className="small" style={{ display: 'flex', flexDirection: 'column', gap: 8, lineHeight: 1.5 }}>
+                <p style={{ margin: 0 }}>
+                  <strong>1. Long vs. Short:</strong> Going <em>Long</em> means buying because you think the price will go up. Going <em>Short</em> means borrowing an asset to sell it now and buying it back later—so you make money if the price drops.
+                </p>
+                <p style={{ margin: 0 }}>
+                  <strong>2. Leverage (up to 5x):</strong> Leverage lets you put down a smaller cash deposit (called <em>margin</em>) to control a much bigger trade. With 5x leverage, Δ100 of your cash controls a Δ500 position.
+                </p>
+                <p style={{ margin: 0 }}>
+                  <strong>3. The Risk:</strong> Leverage multiplies <em>both</em> your gains and your losses. At 5x leverage, a 10% price move means a 50% gain or a 50% loss. If your losses reach 95% of your deposit, your position is <strong>automatically liquidated</strong> (closed) to prevent you from owing more than you put in.
+                </p>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12, cursor: 'pointer', padding: '8px 10px', borderRadius: 6, background: '#0b0e14', border: '1px solid var(--border)' }}>
+                <input
+                  type="checkbox"
+                  checked={marginAckChecked}
+                  onChange={(e) => setMarginAckChecked(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span>
+                  I understand that leverage magnifies both gains and losses, and that my position can be automatically liquidated if the price moves against me.
+                </span>
+              </label>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => { setShowMarginModal(false); setMarginAckChecked(false); }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn-buy"
+                  style={{ width: 'auto', padding: '6px 14px', opacity: marginAckChecked ? 1 : 0.5 }}
+                  disabled={!marginAckChecked || marginOptInBusy}
+                  onClick={handleAcceptMargin}
+                >
+                  {marginOptInBusy ? 'Enabling...' : 'Accept & Enable Margin'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {prvConfirmModal && (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }}>
             <div className="panel" style={{ maxWidth: 400, width: '100%', padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
               <h3 style={{ margin: 0 }}>Confirm Queued PRV Transfer</h3>
               <p className="small muted" style={{ margin: 0 }}>
-                Estimated wait for fee ≤ {prvMaxFee}%: <strong>{prvConfirmModal.minMinutes}–{prvConfirmModal.maxMinutes} minutes</strong>. Escrow funds and execute automatically when fee drops?
+                Estimated wait for fee ≤ {prvMaxFee}%: <strong>{prvConfirmModal.minMinutes}–{prvConfirmModal.maxMinutes} minutes</strong>. Reserve these funds and send automatically when the fee drops?
               </p>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button type="button" className="btn-ghost" onClick={() => setPrvConfirmModal(null)}>Cancel</button>

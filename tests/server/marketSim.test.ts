@@ -4,12 +4,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../server/app';
 import { closeDatabase, createDatabase } from '../../server/db';
 import {
+  calculateLiquidationPrice,
   calculateNextAssetPrice,
   computeAvgEntryPrices,
   computeSentimentTick,
   computeTrafficTick,
   estimatePrvTransferWait,
+  evaluateMarginPositions,
   runDailySettlement,
+  validateTpSl,
 } from '../../server/marketSim';
 
 function stdDev(nums: number[]): number {
@@ -498,5 +501,107 @@ describe('Fennlandia 0xExchange & Market Simulator Engine', () => {
     ]);
     expect(avg.GOLD).toBeCloseTo(110, 4);
     expect(avg.SILVER).toBeUndefined();
+  });
+
+  it('computes isolated margin liquidation prices, validates TP/SL, and executes full TP/SL and liquidation closes', async () => {
+    // 1. Pure formula & validation checks
+    expect(calculateLiquidationPrice(100, 1, 'LONG')).toBe(0);
+    expect(calculateLiquidationPrice(100, 5, 'LONG')).toBeCloseTo(81, 4); // 100 * (1 - 0.95/5) = 81
+    expect(calculateLiquidationPrice(100, 5, 'SHORT')).toBeCloseTo(119, 4); // 100 * (1 + 0.95/5) = 119
+    expect(calculateLiquidationPrice(100, 1, 'SHORT')).toBeCloseTo(195, 4); // 100 * (1 + 0.95/1) = 195
+
+    expect(() => validateTpSl(100, 'LONG', 95, 90)).toThrow(/Long Take Profit/);
+    expect(() => validateTpSl(100, 'LONG', 110, 105)).toThrow(/Long Stop Loss/);
+    expect(() => validateTpSl(100, 'SHORT', 105, 110)).toThrow(/Short Take Profit/);
+    expect(() => validateTpSl(100, 'SHORT', 90, 95)).toThrow(/Short Stop Loss/);
+    expect(() => validateTpSl(100, 'LONG', 115, 90)).not.toThrow();
+    expect(() => validateTpSl(100, 'SHORT', 85, 110)).not.toThrow();
+
+    // 2. Setup student with Δ1000
+    const adminAuth = { Authorization: `Bearer ${await login('900001', 'Admin2026')}` };
+    const teacherAuth = { Authorization: `Bearer ${await login('800001', 'Teach2026')}` };
+    const gen = await req('/api/classes/cls-starter-1/accounts', {
+      method: 'POST',
+      headers: teacherAuth,
+      body: JSON.stringify({ count: 1 }),
+    });
+    const [s1] = gen.data.accounts ?? gen.data.created ?? gen.data.createdAccounts;
+    const s1Auth = { Authorization: `Bearer ${await login(s1.accountNumber, s1.password)}` };
+    await req('/api/admin/sim/grant', {
+      method: 'POST',
+      headers: adminAuth,
+      body: JSON.stringify({ accountNumber: s1.accountNumber, symbol: 'DELTA', amount: 1000 }),
+    });
+
+    // 3. Leveraged / Short order blocked before opt-in
+    const blockedShort = await req('/api/sim/orders', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({ symbol: 'GOLD', side: 'SELL', type: 'MARKET', quantity: 1, leverage: 2, positionSide: 'SHORT' }),
+    });
+    expect(blockedShort.status).toBe(400);
+    expect(blockedShort.data.error).toMatch(/Margin trading is not enabled/i);
+
+    // 4. Opt in and verify persistence
+    const optIn = await req('/api/sim/margin/opt-in', { method: 'POST', headers: s1Auth, body: JSON.stringify({}) });
+    expect(optIn.status).toBe(200);
+    expect(optIn.data.marginEnabled).toBe(true);
+
+    // Fix GOLD price to 100 for deterministic math
+    db.prepare("UPDATE sim_assets SET current_price = 100, prev_price = 100 WHERE symbol = 'GOLD'").run();
+
+    // 5. Open 5x LONG 5 GOLD @ 100 (Notional 500, Initial Margin 100, Liq Price 81) with TP 120, SL 85
+    const openLong = await req('/api/sim/orders', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({
+        symbol: 'GOLD',
+        side: 'BUY',
+        type: 'MARKET',
+        quantity: 5,
+        leverage: 5,
+        positionSide: 'LONG',
+        takeProfitPrice: 120,
+        stopLossPrice: 85,
+      }),
+    });
+    expect(openLong.status).toBe(201);
+
+    const mktAfterOpen = await req('/api/sim/market', { headers: s1Auth });
+    expect(mktAfterOpen.data.marginEnabled).toBe(true);
+    expect(mktAfterOpen.data.openPositions.length).toBe(1);
+    expect(Number(mktAfterOpen.data.openPositions[0].initial_margin_delta)).toBeCloseTo(100, 2);
+    expect(Number(mktAfterOpen.data.openPositions[0].liquidation_price)).toBeCloseTo(81, 2);
+    const cashAfterOpen = Number(mktAfterOpen.data.balances.DELTA.balance);
+
+    // 6. Trigger TP at 120 -> full close, +100 PnL, returns 200 (100 margin + 100 pnl)
+    await evaluateMarginPositions(db, 'GOLD', 120);
+    const mktAfterTp = await req('/api/sim/market', { headers: s1Auth });
+    expect(mktAfterTp.data.openPositions.length).toBe(0);
+    expect(Number(mktAfterTp.data.balances.DELTA.balance)).toBeCloseTo(cashAfterOpen + 200, 2);
+    expect(mktAfterTp.data.myTrades.some((t: { event_type: string }) => t.event_type === 'TP_CLOSE')).toBe(true);
+
+    // 7. Open 5x SHORT 5 GOLD @ 100 (Initial Margin 100, Liq Price 119), then gap price to 130 (exceeding 100% loss) -> Liquidation floors equity at 0
+    const openShort = await req('/api/sim/orders', {
+      method: 'POST',
+      headers: s1Auth,
+      body: JSON.stringify({
+        symbol: 'GOLD',
+        side: 'SELL',
+        type: 'MARKET',
+        quantity: 5,
+        leverage: 5,
+        positionSide: 'SHORT',
+      }),
+    });
+    expect(openShort.status).toBe(201);
+    const cashBeforeLiq = Number((await req('/api/sim/market', { headers: s1Auth })).data.balances.DELTA.balance);
+
+    await evaluateMarginPositions(db, 'GOLD', 130);
+    const mktAfterLiq = await req('/api/sim/market', { headers: s1Auth });
+    expect(mktAfterLiq.data.openPositions.length).toBe(0);
+    // Isolated margin: free cash is untouched (residual equity floored at 0)
+    expect(Number(mktAfterLiq.data.balances.DELTA.balance)).toBeCloseTo(cashBeforeLiq, 2);
+    expect(mktAfterLiq.data.myTrades.some((t: { event_type: string }) => t.event_type === 'LIQUIDATION')).toBe(true);
   });
 });

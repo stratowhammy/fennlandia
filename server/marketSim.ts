@@ -107,6 +107,230 @@ export async function getTransparentOrderBook(
   return book.getTransparentBook(price);
 }
 
+export interface SimMarginPositionRow {
+  id: string;
+  account_number: string;
+  symbol: string;
+  position_side: 'LONG' | 'SHORT';
+  leverage: number;
+  quantity: number;
+  entry_price: number;
+  initial_margin_delta: number;
+  liquidation_price: number;
+  take_profit_price: number | null;
+  stop_loss_price: number | null;
+  status: 'OPEN' | 'CLOSED' | 'LIQUIDATED';
+  close_price: number | null;
+  close_reason: string | null;
+  realized_pnl_delta: number | null;
+  created_at: string;
+  closed_at: string | null;
+}
+
+export function calculateLiquidationPrice(
+  entryPrice: number,
+  leverage: number,
+  positionSide: 'LONG' | 'SHORT'
+): number {
+  if (positionSide === 'LONG') {
+    if (leverage <= 1) return 0;
+    return round4(new Decimal(entryPrice).mul(new Decimal(1).minus(new Decimal(0.95).div(leverage))));
+  }
+  return round4(new Decimal(entryPrice).mul(new Decimal(1).plus(new Decimal(0.95).div(leverage))));
+}
+
+export function validateTpSl(
+  entryPrice: number,
+  positionSide: 'LONG' | 'SHORT',
+  tp?: number | null,
+  sl?: number | null
+): void {
+  if (tp !== undefined && tp !== null) {
+    if (!Number.isFinite(tp) || tp <= 0) {
+      throw new Error('Take Profit price must be positive.');
+    }
+    if (positionSide === 'LONG' && tp <= entryPrice) {
+      throw new Error('Long Take Profit must be greater than entry price (TP > Entry).');
+    }
+    if (positionSide === 'SHORT' && tp >= entryPrice) {
+      throw new Error('Short Take Profit must be less than entry price (TP < Entry).');
+    }
+  }
+  if (sl !== undefined && sl !== null) {
+    if (!Number.isFinite(sl) || sl <= 0) {
+      throw new Error('Stop Loss price must be positive.');
+    }
+    if (positionSide === 'LONG' && sl >= entryPrice) {
+      throw new Error('Long Stop Loss must be less than entry price (SL < Entry).');
+    }
+    if (positionSide === 'SHORT' && sl <= entryPrice) {
+      throw new Error('Short Stop Loss must be greater than entry price (SL > Entry).');
+    }
+  }
+}
+
+export async function optInMargin(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string
+): Promise<{ ok: boolean; marginEnabled: boolean }> {
+  const db = asDbClient(dbOrClient);
+  await db.run('UPDATE users SET margin_enabled = 1 WHERE account_number = ?', accountNumber);
+  return { ok: true, marginEnabled: true };
+}
+
+async function closeMarginPositionInTx(
+  tx: DbClient,
+  pos: SimMarginPositionRow,
+  execPrice: number,
+  reason: 'TP_CLOSE' | 'SL_CLOSE' | 'LIQUIDATION' | 'MANUAL_CLOSE',
+  now: string
+) {
+  const qty = new Decimal(pos.quantity);
+  const entry = new Decimal(pos.entry_price);
+  const current = new Decimal(execPrice);
+  const pnl =
+    pos.position_side === 'LONG'
+      ? current.minus(entry).mul(qty)
+      : entry.minus(current).mul(qty);
+
+  const initialMargin = new Decimal(pos.initial_margin_delta);
+  const residualEquity = round4(Decimal.max(0, initialMargin.plus(pnl)));
+  const realizedPnl = round4(pnl);
+  const nextStatus = reason === 'LIQUIDATION' ? 'LIQUIDATED' : 'CLOSED';
+
+  await tx.run(
+    `UPDATE sim_margin_positions
+     SET status = ?, close_price = ?, close_reason = ?, realized_pnl_delta = ?, closed_at = ?
+     WHERE id = ?`,
+    nextStatus,
+    round4(execPrice),
+    reason,
+    realizedPnl,
+    now,
+    pos.id
+  );
+
+  const bDelta = await ensureSimUserBalance(tx, pos.account_number, 'DELTA');
+  const nextAvailDelta = round4(new Decimal(bDelta.balance).plus(residualEquity));
+  await tx.run(
+    "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+    nextAvailDelta,
+    now,
+    pos.account_number
+  );
+  if (residualEquity > 0) {
+    await syncExchangeDeltaToOverallAccount(
+      tx,
+      pos.account_number,
+      nextAvailDelta,
+      residualEquity,
+      `${reason}: Closed ${pos.leverage}x ${pos.position_side} ${pos.quantity} ${pos.symbol} @ Δ${round4(execPrice)}`
+    );
+  }
+
+  await tx.run(
+    `INSERT INTO sim_trades (id, account_number, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, is_private, event_type, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+    `trd-${crypto.randomUUID()}`,
+    pos.account_number,
+    pos.symbol,
+    pos.position_side === 'LONG' ? 'sell' : 'buy',
+    round4(qty),
+    round4(execPrice),
+    round4(qty.mul(execPrice)),
+    pos.symbol,
+    pos.symbol === 'PRV' ? 1 : 0,
+    reason,
+    now
+  );
+
+  return {
+    positionId: pos.id,
+    reason,
+    closePrice: round4(execPrice),
+    realizedPnlDelta: realizedPnl,
+    residualEquityDelta: residualEquity,
+  };
+}
+
+export async function evaluateMarginPositionsInTx(
+  tx: DbClient,
+  symbol: string,
+  currentPrice: number,
+  now: string
+) {
+  const openRows = await tx.all<SimMarginPositionRow>(
+    "SELECT * FROM sim_margin_positions WHERE symbol = ? AND status = 'OPEN'",
+    symbol
+  );
+  const closedEvents: Array<{
+    positionId: string;
+    accountNumber: string;
+    symbol: string;
+    reason: 'TP_CLOSE' | 'SL_CLOSE' | 'LIQUIDATION';
+    closePrice: number;
+    realizedPnlDelta: number;
+  }> = [];
+
+  for (const pos of openRows) {
+    const liq = Number(pos.liquidation_price);
+    const tp = pos.take_profit_price !== null && pos.take_profit_price !== undefined ? Number(pos.take_profit_price) : null;
+    const sl = pos.stop_loss_price !== null && pos.stop_loss_price !== undefined ? Number(pos.stop_loss_price) : null;
+
+    let trigger: 'LIQUIDATION' | 'TP_CLOSE' | 'SL_CLOSE' | null = null;
+    if (pos.position_side === 'LONG') {
+      if (liq > 0 && currentPrice <= liq) trigger = 'LIQUIDATION';
+      else if (tp !== null && currentPrice >= tp) trigger = 'TP_CLOSE';
+      else if (sl !== null && currentPrice <= sl) trigger = 'SL_CLOSE';
+    } else {
+      if (liq > 0 && currentPrice >= liq) trigger = 'LIQUIDATION';
+      else if (tp !== null && currentPrice <= tp) trigger = 'TP_CLOSE';
+      else if (sl !== null && currentPrice >= sl) trigger = 'SL_CLOSE';
+    }
+
+    if (trigger) {
+      const res = await closeMarginPositionInTx(tx, pos, currentPrice, trigger, now);
+      closedEvents.push({
+        positionId: pos.id,
+        accountNumber: pos.account_number,
+        symbol: pos.symbol,
+        reason: trigger,
+        closePrice: res.closePrice,
+        realizedPnlDelta: res.realizedPnlDelta,
+      });
+    }
+  }
+  return closedEvents;
+}
+
+export async function evaluateMarginPositions(
+  dbOrClient: DbClient | DatabaseSync,
+  symbol: string,
+  currentPrice: number
+) {
+  const db = asDbClient(dbOrClient);
+  const now = new Date().toISOString();
+  return db.transaction((tx) => evaluateMarginPositionsInTx(tx, symbol, currentPrice, now));
+}
+
+export async function closeMarginPosition(
+  dbOrClient: DbClient | DatabaseSync,
+  accountNumber: string,
+  positionId: string
+) {
+  const db = asDbClient(dbOrClient);
+  const pos = await db.get<SimMarginPositionRow>(
+    "SELECT * FROM sim_margin_positions WHERE id = ? AND account_number = ? AND status = 'OPEN'",
+    positionId,
+    accountNumber
+  );
+  if (!pos) throw new Error('Open position not found.');
+  const asset = await db.get<SimAssetRow>('SELECT * FROM sim_assets WHERE symbol = ?', pos.symbol);
+  if (!asset) throw new Error('Security not found.');
+  const now = new Date().toISOString();
+  return db.transaction((tx) => closeMarginPositionInTx(tx, pos, Number(asset.current_price), 'MANUAL_CLOSE', now));
+}
+
 export async function placeExchangeOrder(
   dbOrClient: DbClient | DatabaseSync,
   params: {
@@ -117,6 +341,10 @@ export async function placeExchangeOrder(
     price?: number;
     quantity: number;
     enforceBand?: boolean;
+    leverage?: number;
+    positionSide?: 'LONG' | 'SHORT';
+    takeProfitPrice?: number | null;
+    stopLossPrice?: number | null;
   }
 ) {
   const db = asDbClient(dbOrClient);
@@ -132,6 +360,186 @@ export async function placeExchangeOrder(
   let protocolFeeRate = new Decimal(0);
   if (params.symbol === 'OHM') protocolFeeRate = new Decimal(0.01);
   else if (params.symbol === 'PRV') protocolFeeRate = new Decimal(0.01 + 0.03 * Number(cfg.traffic_t));
+
+  const leverage = params.leverage !== undefined ? Number(params.leverage) : 1;
+  if (!Number.isFinite(leverage) || leverage < 1 || leverage > 5) {
+    throw new Error('Leverage must be between 1x and 5x.');
+  }
+  const isShort = params.positionSide === 'SHORT';
+  const hasTpSl =
+    (params.takeProfitPrice !== undefined && params.takeProfitPrice !== null) ||
+    (params.stopLossPrice !== undefined && params.stopLossPrice !== null);
+  const isMarginOrder = isShort || leverage > 1 || hasTpSl;
+
+  if (isShort || leverage > 1) {
+    const userRow = await db.get<{ margin_enabled?: number | boolean }>(
+      'SELECT margin_enabled FROM users WHERE account_number = ?',
+      params.accountNumber
+    );
+    if (!userRow?.margin_enabled) {
+      throw new Error('Margin trading is not enabled. Accept the Margin & Leverage agreement first.');
+    }
+  }
+
+  if (isMarginOrder) {
+    const posSide: 'LONG' | 'SHORT' = isShort ? 'SHORT' : 'LONG';
+    const limitP = params.type === 'LIMIT' ? Number(params.price ?? 0) : refPrice;
+    if (params.type === 'LIMIT') {
+      if (!Number.isFinite(limitP) || limitP <= 0) throw new Error('Limit price must be positive.');
+      if (params.enforceBand !== false) {
+        const minBand = refPrice * 0.95;
+        const maxBand = refPrice * 1.05;
+        if (limitP < minBand - 0.0001 || limitP > maxBand + 0.0001) {
+          throw new Error(`Limit price Δ${limitP.toFixed(2)} is outside the ±5% band (Δ${minBand.toFixed(2)} – Δ${maxBand.toFixed(2)}).`);
+        }
+      }
+    }
+
+    const crossesNow =
+      params.type === 'MARKET' ||
+      (posSide === 'LONG' && limitP >= refPrice) ||
+      (posSide === 'SHORT' && limitP <= refPrice);
+    const entryPrice = crossesNow ? refPrice : limitP;
+    validateTpSl(entryPrice, posSide, params.takeProfitPrice, params.stopLossPrice);
+
+    const notional = qty.mul(entryPrice);
+    const initialMargin = round4(notional.div(leverage));
+    const entryTax = !isMetal && posSide === 'LONG' ? round4(notional.mul(0.01)) : 0;
+    const reqDelta = round4(new Decimal(initialMargin).plus(entryTax));
+    const deltaBal = await ensureSimUserBalance(db, params.accountNumber, 'DELTA');
+    if (new Decimal(deltaBal.balance).lt(reqDelta - 0.0001)) {
+      throw new Error(`Insufficient Δ margin (need Δ${reqDelta.toFixed(2)}, have Δ${deltaBal.balance.toFixed(2)}).`);
+    }
+
+    const now = new Date().toISOString();
+    const orderId = Math.floor(Date.now() % 1000000000);
+
+    if (crossesNow) {
+      const liqPrice = calculateLiquidationPrice(entryPrice, leverage, posSide);
+      const posId = `pos-${crypto.randomUUID()}`;
+      await db.transaction(async (tx) => {
+        const curDelta = await ensureSimUserBalance(tx, params.accountNumber, 'DELTA');
+        const nextDelta = round4(Decimal.max(0, new Decimal(curDelta.balance).minus(reqDelta)));
+        await tx.run(
+          "UPDATE sim_user_balances SET balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+          nextDelta,
+          now,
+          params.accountNumber
+        );
+        await syncExchangeDeltaToOverallAccount(
+          tx,
+          params.accountNumber,
+          nextDelta,
+          -reqDelta,
+          `Opened ${leverage}x ${posSide} ${round4(qty)} ${params.symbol} @ Δ${round4(entryPrice)}`
+        );
+        if (entryTax > 0) {
+          await tx.run(
+            "UPDATE sim_treasuries SET balance = balance + ?, updated_at = ? WHERE account_key = 'SYSTEM_DELTA_TAX_TREASURY'",
+            entryTax,
+            now
+          );
+        }
+        await tx.run(
+          `INSERT INTO sim_margin_positions (
+            id, account_number, symbol, position_side, leverage, quantity, entry_price,
+            initial_margin_delta, liquidation_price, take_profit_price, stop_loss_price,
+            status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)`,
+          posId,
+          params.accountNumber,
+          params.symbol,
+          posSide,
+          leverage,
+          round4(qty),
+          round4(entryPrice),
+          initialMargin,
+          liqPrice,
+          params.takeProfitPrice ?? null,
+          params.stopLossPrice ?? null,
+          now
+        );
+        await tx.run(
+          `INSERT INTO sim_trades (id, account_number, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, is_private, event_type, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'TRADE', ?)`,
+          `trd-${crypto.randomUUID()}`,
+          params.accountNumber,
+          params.symbol,
+          posSide === 'LONG' ? 'buy' : 'sell',
+          round4(qty),
+          round4(entryPrice),
+          round4(notional),
+          entryTax,
+          params.symbol,
+          params.symbol === 'PRV' ? 1 : 0,
+          now
+        );
+      });
+
+      return {
+        order: { orderId, status: 'FILLED', remaining: 0, filledQuantity: round4(qty), price: round4(entryPrice) },
+        filledQuantity: round4(qty),
+        grossDelta: round4(notional),
+        entryTaxDelta: entryTax,
+        protocolFeeAmount: 0,
+        lastPrice: round4(entryPrice),
+        fills: 1,
+      };
+    }
+
+    // Resting LIMIT order for leveraged / short / TP-SL position
+    await db.transaction(async (tx) => {
+      const curDelta = await ensureSimUserBalance(tx, params.accountNumber, 'DELTA');
+      const nextAvail = round4(Decimal.max(0, new Decimal(curDelta.balance).minus(reqDelta)));
+      const nextEscrow = round4(new Decimal(curDelta.escrowedBalance).plus(reqDelta));
+      await tx.run(
+        "UPDATE sim_user_balances SET balance = ?, escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+        nextAvail,
+        nextEscrow,
+        now,
+        params.accountNumber
+      );
+      await syncExchangeDeltaToOverallAccount(
+        tx,
+        params.accountNumber,
+        nextAvail,
+        -reqDelta,
+        `Reserved margin for Limit ${leverage}x ${posSide} ${params.symbol} @ Δ${round4(limitP)}`
+      );
+      await tx.run(
+        `INSERT INTO sim_open_orders (
+          id, numeric_order_id, symbol, owner_account, side, price, quantity, filled_quantity,
+          remaining, reserved_delta, reserved_asset, leverage, position_side, take_profit_price, stop_loss_price,
+          status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, 'OPEN', ?, ?)`,
+        `ord-${crypto.randomUUID()}`,
+        orderId,
+        params.symbol,
+        params.accountNumber,
+        posSide === 'LONG' ? 'BUY' : 'SELL',
+        round4(limitP),
+        round4(qty),
+        round4(qty),
+        reqDelta,
+        leverage,
+        posSide,
+        params.takeProfitPrice ?? null,
+        params.stopLossPrice ?? null,
+        now,
+        now
+      );
+    });
+
+    return {
+      order: { orderId, status: 'OPEN', remaining: round4(qty), filledQuantity: 0, price: round4(limitP) },
+      filledQuantity: 0,
+      grossDelta: 0,
+      entryTaxDelta: 0,
+      protocolFeeAmount: 0,
+      lastPrice: round4(limitP),
+      fills: 0,
+    };
+  }
 
   // Verify user has sufficient funds up-front (incl. 1% DELTA entry tax on digital BUYs)
   const estPrice = params.type === 'LIMIT' && params.price ? new Decimal(params.price) : new Decimal(refPrice * 1.05);
@@ -399,6 +807,7 @@ export async function placeExchangeOrder(
         now,
         params.symbol
       );
+      await evaluateMarginPositionsInTx(tx, params.symbol, round4(lastExecPrice), now);
     }
 
     void estTax;
@@ -907,6 +1316,7 @@ export async function advanceSimTick(
         now,
         a.symbol
       );
+      await evaluateMarginPositionsInTx(tx, a.symbol, nextPrice, now);
       await tx.run(
         `INSERT INTO sim_price_candles (id, symbol, tick_index, day_number, open_price, high_price, low_price, close_price, sim_volume, student_volume, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1610,8 +2020,15 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
   let openOrders: Array<Record<string, unknown>> = [];
   let myTrades: Array<Record<string, unknown>> = [];
   let avgEntryPrices: Record<string, number> = {};
+  let openPositions: SimMarginPositionRow[] = [];
+  let marginEnabled = false;
   if (accountNumber) {
     await ensureUnifiedDeltaSynced(db, accountNumber);
+    const userRow = await db.get<{ margin_enabled?: number | boolean }>(
+      'SELECT margin_enabled FROM users WHERE account_number = ?',
+      accountNumber
+    );
+    marginEnabled = Boolean(userRow?.margin_enabled);
     const bRows = await db.all<{ symbol: string; balance: number; staked_balance: number; escrowed_balance: number }>(
       'SELECT symbol, balance, staked_balance, escrowed_balance FROM sim_user_balances WHERE account_number = ?',
       accountNumber
@@ -1636,7 +2053,11 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
       accountNumber
     );
     myTrades = await db.all<Record<string, unknown>>(
-      'SELECT id, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, created_at FROM sim_trades WHERE account_number = ? ORDER BY created_at DESC LIMIT 50',
+      'SELECT id, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, event_type, created_at FROM sim_trades WHERE account_number = ? ORDER BY created_at DESC LIMIT 50',
+      accountNumber
+    );
+    openPositions = await db.all<SimMarginPositionRow>(
+      "SELECT * FROM sim_margin_positions WHERE account_number = ? AND status = 'OPEN' ORDER BY created_at DESC",
       accountNumber
     );
     const allTradesForAvg = await db.all<{
@@ -1689,6 +2110,8 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
     prvQueue,
     ohmUnlocks,
     openOrders,
+    openPositions,
+    marginEnabled,
     myTrades,
     avgEntryPrices,
     recentTrades: mergedTrades,
@@ -1793,8 +2216,12 @@ export async function simulateLiveMarketPulse(
         remaining: number;
         reserved_delta: number;
         reserved_asset: number;
+        leverage?: number;
+        position_side?: 'LONG' | 'SHORT' | null;
+        take_profit_price?: number | null;
+        stop_loss_price?: number | null;
       }>(
-        `SELECT id, owner_account, side, price, quantity, remaining, reserved_delta, reserved_asset
+        `SELECT id, owner_account, side, price, quantity, remaining, reserved_delta, reserved_asset, leverage, position_side, take_profit_price, stop_loss_price
          FROM sim_open_orders
          WHERE symbol = ? AND status IN ('OPEN', 'PARTIALLY_FILLED')
            AND ((side = 'BUY' AND price >= ?) OR (side = 'SELL' AND price <= ?))
@@ -1813,6 +2240,74 @@ export async function simulateLiveMarketPulse(
         if (fillQty.lte(0)) continue;
         const limitP = new Decimal(ord.price);
         const gross = fillQty.mul(limitP);
+        const ordLev = Number(ord.leverage ?? 1);
+        const ordPosSide = ord.position_side ?? null;
+        const isMarginLimit = ordPosSide === 'SHORT' || ordLev > 1 || ord.take_profit_price != null || ord.stop_loss_price != null;
+
+        await tx.run(
+          "UPDATE sim_open_orders SET filled_quantity = quantity, remaining = 0, status = 'FILLED', updated_at = ? WHERE id = ?",
+          now,
+          ord.id
+        );
+
+        if (isMarginLimit) {
+          const posSide: 'LONG' | 'SHORT' = ordPosSide === 'SHORT' ? 'SHORT' : 'LONG';
+          const bDelta = await ensureSimUserBalance(tx, ord.owner_account, 'DELTA');
+          const reserved = new Decimal(ord.reserved_delta);
+          const nextEscrow = round4(Decimal.max(0, new Decimal(bDelta.escrowedBalance).minus(reserved)));
+          await tx.run(
+            "UPDATE sim_user_balances SET escrowed_balance = ?, updated_at = ? WHERE account_number = ? AND symbol = 'DELTA'",
+            nextEscrow,
+            now,
+            ord.owner_account
+          );
+          const initialMargin = round4(gross.div(ordLev));
+          const entryTax = !isMetal && posSide === 'LONG' ? round4(gross.mul(0.01)) : 0;
+          if (entryTax > 0) {
+            await tx.run(
+              "UPDATE sim_treasuries SET balance = balance + ?, updated_at = ? WHERE account_key = 'SYSTEM_DELTA_TAX_TREASURY'",
+              entryTax,
+              now
+            );
+          }
+          const liqPrice = calculateLiquidationPrice(limitP.toNumber(), ordLev, posSide);
+          await tx.run(
+            `INSERT INTO sim_margin_positions (
+              id, account_number, symbol, position_side, leverage, quantity, entry_price,
+              initial_margin_delta, liquidation_price, take_profit_price, stop_loss_price,
+              status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)`,
+            `pos-${crypto.randomUUID()}`,
+            ord.owner_account,
+            sym,
+            posSide,
+            ordLev,
+            round4(fillQty),
+            round4(limitP),
+            initialMargin,
+            liqPrice,
+            ord.take_profit_price ?? null,
+            ord.stop_loss_price ?? null,
+            now
+          );
+          await tx.run(
+            `INSERT INTO sim_trades (id, account_number, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, is_private, event_type, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'TRADE', ?)`,
+            `trd-${crypto.randomUUID()}`,
+            ord.owner_account,
+            sym,
+            posSide === 'LONG' ? 'buy' : 'sell',
+            round4(fillQty),
+            round4(limitP),
+            round4(gross),
+            entryTax,
+            sym,
+            sym === 'PRV' ? 1 : 0,
+            now
+          );
+          continue;
+        }
+
         const entryTax = !isMetal && ord.side === 'BUY' ? gross.mul(0.01) : new Decimal(0);
         const protoFee = fillQty.mul(protocolFeeRate);
 
@@ -1914,6 +2409,8 @@ export async function simulateLiveMarketPulse(
           now
         );
       }
+
+      await evaluateMarginPositionsInTx(tx, sym, nextPrice, now);
 
       const ambient: AmbientTradePrint = {
         id: `amb-${crypto.randomBytes(6).toString('hex')}`,

@@ -624,6 +624,12 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
     { table: 'classes', column: 'archived', sql: 'ALTER TABLE classes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;' },
     { table: 'classes', column: 'archived_at', sql: 'ALTER TABLE classes ADD COLUMN archived_at TEXT;' },
     { table: 'users', column: 'primary_bank_id', sql: 'ALTER TABLE users ADD COLUMN primary_bank_id TEXT;' },
+    { table: 'users', column: 'margin_enabled', sql: 'ALTER TABLE users ADD COLUMN margin_enabled INTEGER NOT NULL DEFAULT 0;' },
+    { table: 'sim_trades', column: 'event_type', sql: "ALTER TABLE sim_trades ADD COLUMN event_type TEXT NOT NULL DEFAULT 'TRADE';" },
+    { table: 'sim_open_orders', column: 'leverage', sql: 'ALTER TABLE sim_open_orders ADD COLUMN leverage REAL NOT NULL DEFAULT 1;' },
+    { table: 'sim_open_orders', column: 'position_side', sql: 'ALTER TABLE sim_open_orders ADD COLUMN position_side TEXT;' },
+    { table: 'sim_open_orders', column: 'take_profit_price', sql: 'ALTER TABLE sim_open_orders ADD COLUMN take_profit_price REAL;' },
+    { table: 'sim_open_orders', column: 'stop_loss_price', sql: 'ALTER TABLE sim_open_orders ADD COLUMN stop_loss_price REAL;' },
   ].filter((m) => !hasColumn(db, m.table, m.column));
 
   const needsWalletRebuild = !getTableSql('user_wallets').includes("'sigma'");
@@ -1092,6 +1098,12 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
 async function migratePostgresSchema(db: DbClient): Promise<void> {
   await db.exec(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS primary_bank_id TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS margin_enabled INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sim_trades ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT 'TRADE';
+    ALTER TABLE sim_open_orders ADD COLUMN IF NOT EXISTS leverage DOUBLE PRECISION NOT NULL DEFAULT 1;
+    ALTER TABLE sim_open_orders ADD COLUMN IF NOT EXISTS position_side TEXT;
+    ALTER TABLE sim_open_orders ADD COLUMN IF NOT EXISTS take_profit_price DOUBLE PRECISION;
+    ALTER TABLE sim_open_orders ADD COLUMN IF NOT EXISTS stop_loss_price DOUBLE PRECISION;
     ALTER TABLE ec_auctions ADD COLUMN IF NOT EXISTS auction_currency TEXT;
     ALTER TABLE ec_auctions ADD COLUMN IF NOT EXISTS starting_price DOUBLE PRECISION;
     ALTER TABLE ec_auctions DROP CONSTRAINT IF EXISTS ec_auctions_ec_type_check;

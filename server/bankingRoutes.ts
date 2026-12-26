@@ -33,6 +33,8 @@ import {
   advanceSimTick,
   bridgeBankMetalToExchange,
   cancelExchangeOrder,
+  closeMarginPosition,
+  optInMargin,
   elmMerchantPay,
   executeSpotTrade,
   getMarketOverview,
@@ -694,10 +696,32 @@ export function mountBankingAndSimRoutes(
         price: req.body?.price !== undefined && req.body?.price !== null ? Number(req.body.price) : undefined,
         quantity: Number(req.body?.quantity ?? 0),
         enforceBand: req.body?.enforceBand !== false,
+        leverage: req.body?.leverage !== undefined ? Number(req.body.leverage) : undefined,
+        positionSide: req.body?.positionSide === 'SHORT' ? 'SHORT' : req.body?.positionSide === 'LONG' ? 'LONG' : undefined,
+        takeProfitPrice: req.body?.takeProfitPrice !== undefined && req.body?.takeProfitPrice !== null ? Number(req.body.takeProfitPrice) : null,
+        stopLossPrice: req.body?.stopLossPrice !== undefined && req.body?.stopLossPrice !== null ? Number(req.body.stopLossPrice) : null,
       });
       return res.status(201).json(result);
     } catch (err) {
       return res.status(400).json({ error: err instanceof Error ? err.message : 'Order failed.' });
+    }
+  });
+
+  app.post('/api/sim/margin/opt-in', requireAuth, async (req: AuthedReq, res) => {
+    try {
+      const result = await optInMargin(db, req.user!.account_number);
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'Opt-in failed.' });
+    }
+  });
+
+  app.post('/api/sim/positions/:positionId/close', requireAuth, async (req: AuthedReq, res) => {
+    try {
+      const result = await closeMarginPosition(db, req.user!.account_number, String(req.params.positionId));
+      return res.json(result);
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'Close position failed.' });
     }
   });
 

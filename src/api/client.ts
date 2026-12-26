@@ -55,6 +55,7 @@ export interface PlatformUser {
   className: string | null;
   teacherAccountNumber: string | null;
   primaryBankId?: string | null;
+  marginEnabled?: boolean;
   isBanker?: boolean;
   bankerBanks?: Array<{ bankId: string; bankName: string; shortCode: string }>;
   platformPoints: number;

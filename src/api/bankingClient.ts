@@ -359,9 +359,29 @@ export interface SimMarketOverview {
     quantity: number;
     filled_quantity: number;
     remaining: number;
+    leverage?: number;
+    position_side?: 'LONG' | 'SHORT' | null;
+    take_profit_price?: number | null;
+    stop_loss_price?: number | null;
     status: string;
     created_at: string;
   }>;
+  openPositions?: Array<{
+    id: string;
+    account_number: string;
+    symbol: string;
+    position_side: 'LONG' | 'SHORT';
+    leverage: number;
+    quantity: number;
+    entry_price: number;
+    initial_margin_delta: number;
+    liquidation_price: number;
+    take_profit_price: number | null;
+    stop_loss_price: number | null;
+    status: 'OPEN' | 'CLOSED' | 'LIQUIDATED';
+    created_at: string;
+  }>;
+  marginEnabled?: boolean;
   myTrades?: Array<{
     id: string;
     symbol: string;
@@ -372,6 +392,7 @@ export interface SimMarketOverview {
     entry_tax_delta: number;
     protocol_fee_amount: number;
     protocol_fee_symbol: string;
+    event_type?: string;
     created_at: string;
   }>;
   avgEntryPrices?: Record<string, number>;
@@ -423,6 +444,10 @@ export const apiPlaceExchangeOrder = (payload: {
   price?: number;
   quantity: number;
   enforceBand?: boolean;
+  leverage?: number;
+  positionSide?: 'LONG' | 'SHORT';
+  takeProfitPrice?: number | null;
+  stopLossPrice?: number | null;
 }) =>
   bankFetch<{
     order: { orderId: number; status: string; remaining: number; filledQuantity: number; price: number };
@@ -433,6 +458,15 @@ export const apiPlaceExchangeOrder = (payload: {
     lastPrice: number;
     fills: number;
   }>('/api/sim/orders', { method: 'POST', body: JSON.stringify(payload) });
+
+export const apiOptInMargin = () =>
+  bankFetch<{ ok: boolean; marginEnabled: boolean }>('/api/sim/margin/opt-in', { method: 'POST', body: JSON.stringify({}) });
+
+export const apiCloseMarginPosition = (positionId: string) =>
+  bankFetch<{ positionId: string; reason: string; closePrice: number; realizedPnlDelta: number; residualEquityDelta: number }>(
+    `/api/sim/positions/${encodeURIComponent(positionId)}/close`,
+    { method: 'POST', body: JSON.stringify({}) }
+  );
 
 export const apiCancelExchangeOrder = (orderId: number) =>
   bankFetch<{ ok: boolean; cancelledOrderId: number }>(

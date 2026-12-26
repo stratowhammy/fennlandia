@@ -155,6 +155,7 @@ async function sanitizeUser(db: DbClient, user: UserRow) {
     className,
     teacherAccountNumber,
     primaryBankId: (user as UserRow & { primary_bank_id?: string | null }).primary_bank_id ?? 'bank-national-reserve',
+    marginEnabled: Boolean((user as UserRow & { margin_enabled?: number | boolean }).margin_enabled),
     isBanker: (await getUserBankerAssignments(db, user.account_number)).length > 0,
     bankerBanks: await getUserBankerAssignments(db, user.account_number),
     platformPoints: user.platform_points,
