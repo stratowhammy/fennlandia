@@ -374,6 +374,7 @@ export interface SimMarketOverview {
     protocol_fee_symbol: string;
     created_at: string;
   }>;
+  avgEntryPrices?: Record<string, number>;
   recentTrades: Array<{
     id: string;
     symbol: string;

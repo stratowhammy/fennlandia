@@ -100,9 +100,16 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
   const [limitPrice, setLimitPrice] = useState<string>('');
   const [qty, setQty] = useState<number>(1);
 
-  // Chart Overlay Toggles
+  // Chart Overlay Toggles & Hovered Bar state
   const [smaOn, setSmaOn] = useState<Record<number, boolean>>({ 20: true, 50: false, 100: false, 200: false });
   const [bbOn, setBbOn] = useState<Record<number, boolean>>({ 20: false, 50: false, 100: false, 200: false });
+  const [hoveredCandle, setHoveredCandle] = useState<{
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+  } | null>(null);
 
   // Vault & Staking state
   const [bridgeAsset, setBridgeAsset] = useState('BRONZE');
@@ -176,6 +183,7 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
   }, []);
 
   useEffect(() => {
+    setHoveredCandle(null);
     apiGetOrderBook(selected)
       .then((b) => {
         setBook(b);
@@ -221,6 +229,27 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
       });
       chartRef.current = chart;
       candleSeriesRef.current = candleSeries;
+
+      chart.subscribeCrosshairMove((param) => {
+        if (!param.time || !candleSeriesRef.current) {
+          setHoveredCandle(null);
+          return;
+        }
+        const data = param.seriesData.get(candleSeriesRef.current) as
+          | { time: number; open: number; high: number; low: number; close: number }
+          | undefined;
+        if (data && typeof data.open === 'number' && typeof data.close === 'number') {
+          setHoveredCandle({
+            time: Number(data.time),
+            open: data.open,
+            high: data.high,
+            low: data.low,
+            close: data.close,
+          });
+        } else {
+          setHoveredCandle(null);
+        }
+      });
 
       const onResize = () => {
         if (chartRef.current && container) {
@@ -318,9 +347,17 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
 
   const high24 = activeCandles.length ? Math.max(...activeCandles.map((c) => Number(c.high_price))) : midPrice;
   const low24 = activeCandles.length ? Math.min(...activeCandles.map((c) => Number(c.low_price))) : midPrice;
+  const curDiff = activeAsset ? Number(activeAsset.current_price) - Number(activeAsset.prev_price) : 0;
   const chgPct = activeAsset && activeAsset.prev_price > 0
-    ? ((activeAsset.current_price - activeAsset.prev_price) / activeAsset.prev_price) * 100
+    ? (curDiff / activeAsset.prev_price) * 100
     : 0;
+  const latestCandle = activeCandles.length > 0 ? activeCandles[activeCandles.length - 1] : null;
+  const barOpen = hoveredCandle ? hoveredCandle.open : Number(latestCandle?.open_price ?? midPrice);
+  const barHigh = hoveredCandle ? hoveredCandle.high : Number(latestCandle?.high_price ?? midPrice);
+  const barLow = hoveredCandle ? hoveredCandle.low : Number(latestCandle?.low_price ?? midPrice);
+  const barClose = hoveredCandle ? hoveredCandle.close : Number(latestCandle?.close_price ?? midPrice);
+  const barDiff = barClose - barOpen;
+  const barPct = barOpen > 0 ? (barDiff / barOpen) * 100 : 0;
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -573,6 +610,30 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                     <button type="button" className="btn-mini" onClick={() => apiDownloadCandlesCsv(selected).catch(() => {})}>Export CSV</button>
                   </div>
                 </div>
+                <div className="tv-chart-header">
+                  <div className="tv-chart-title">
+                    <span style={{ fontWeight: 700 }}>{selected}/Δ</span>
+                    <span className="muted">·</span>
+                    <span className="muted">{activeMeta.name}</span>
+                    <span className={`tv-live-dot ${market?.paused ? 'paused' : 'live'}`} title={market?.paused ? 'Market Paused' : 'Live Market'} />
+                  </div>
+                  <div className="tv-chart-metrics">
+                    <span className="mono" style={{ fontWeight: 700 }}>
+                      Δ{midPrice.toFixed(2)}
+                    </span>
+                    <span className={`mono ${chgPct >= 0 ? 'up' : 'down'}`} title="Most current change">
+                      {curDiff >= 0 ? '+' : '-'}Δ{Math.abs(curDiff).toFixed(2)} ({chgPct >= 0 ? '+' : ''}{chgPct.toFixed(2)}%)
+                    </span>
+                    <span className="muted">|</span>
+                    <span className="small muted">{hoveredCandle ? 'Selected Bar:' : 'Latest Bar:'}</span>
+                    <span className={`mono ${barPct >= 0 ? 'up' : 'down'}`} title="Selected bar change">
+                      {barDiff >= 0 ? '+' : '-'}Δ{Math.abs(barDiff).toFixed(2)} ({barPct >= 0 ? '+' : ''}{barPct.toFixed(2)}%)
+                    </span>
+                    <span className="mono small muted tv-ohlc">
+                      O {barOpen.toFixed(2)} · H {barHigh.toFixed(2)} · L {barLow.toFixed(2)} · C {barClose.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
                 <div ref={chartContainerRef} style={{ width: '100%', minHeight: 310 }} />
               </div>
 
@@ -634,9 +695,13 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                               type="button"
                               className="btn-ghost"
                               onClick={async () => {
-                                await apiCancelExchangeOrder(o.numeric_order_id);
-                                flash('ok', `Cancelled order #${o.numeric_order_id}.`);
-                                await loadMarket();
+                                try {
+                                  await apiCancelExchangeOrder(o.numeric_order_id);
+                                  flash('ok', `Cancelled order #${o.numeric_order_id}.`);
+                                  await loadMarket();
+                                } catch (err) {
+                                  flash('err', err instanceof Error ? err.message : 'Failed to cancel order.');
+                                }
                               }}
                             >
                               Cancel
@@ -831,13 +896,28 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
               <div className="panel-header"><h3>Holdings Across All 6 Securities</h3></div>
               <table>
                 <thead>
-                  <tr><th>Security</th><th>Type</th><th>Liquid</th><th>Staked</th><th>Escrowed</th><th>Spot Price (Δ)</th><th>Value (Δ)</th></tr>
+                  <tr>
+                    <th>Security</th>
+                    <th>Type</th>
+                    <th>Liquid</th>
+                    <th>Staked</th>
+                    <th>Escrowed</th>
+                    <th>Avg Entry (Δ)</th>
+                    <th>Current Price (Δ)</th>
+                    <th>vs Entry</th>
+                    <th>Value (Δ)</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {SECURITIES.map((s) => {
                     const a = market?.assets.find((x) => x.symbol === s.symbol);
                     const b = market?.balances[s.symbol];
                     const totalUnits = (b?.balance ?? 0) + (b?.stakedBalance ?? 0) + (b?.escrowedBalance ?? 0);
+                    const spotPrice = Number(a?.current_price ?? 0);
+                    const avgEntry = market?.avgEntryPrices?.[s.symbol];
+                    const hasEntry = totalUnits > 0 && avgEntry !== undefined && avgEntry > 0;
+                    const entryDiff = hasEntry ? spotPrice - avgEntry : 0;
+                    const entryPct = hasEntry ? (entryDiff / avgEntry) * 100 : 0;
                     return (
                       <tr key={s.symbol}>
                         <td className="mono" style={{ fontWeight: 700 }}>{s.symbol}</td>
@@ -845,11 +925,75 @@ export const MarketExchange: React.FC<MarketExchangeProps> = ({
                         <td className="mono">{(b?.balance ?? 0).toFixed(2)}</td>
                         <td className="mono">{(b?.stakedBalance ?? 0).toFixed(2)}</td>
                         <td className="mono">{(b?.escrowedBalance ?? 0).toFixed(2)}</td>
-                        <td className="mono">Δ{Number(a?.current_price ?? 0).toFixed(2)}</td>
-                        <td className="mono up" style={{ fontWeight: 700 }}>Δ{(totalUnits * Number(a?.current_price ?? 0)).toFixed(2)}</td>
+                        <td className="mono">{hasEntry ? `Δ${avgEntry.toFixed(2)}` : '—'}</td>
+                        <td className="mono">Δ{spotPrice.toFixed(2)}</td>
+                        <td className={`mono ${hasEntry ? (entryDiff >= 0 ? 'up' : 'down') : 'muted'}`}>
+                          {hasEntry
+                            ? `${entryDiff >= 0 ? '+' : '-'}Δ${Math.abs(entryDiff).toFixed(2)} (${entryPct >= 0 ? '+' : ''}${entryPct.toFixed(2)}%)`
+                            : '—'}
+                        </td>
+                        <td className="mono up" style={{ fontWeight: 700 }}>Δ{(totalUnits * spotPrice).toFixed(2)}</td>
                       </tr>
                     );
                   })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="panel">
+              <div className="panel-header">
+                <h3>Pending Limit Orders ({market?.openOrders?.length ?? 0})</h3>
+                <span className="small muted">Resting on Order Book</span>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Order #</th>
+                    <th>Security</th>
+                    <th>Side</th>
+                    <th>Limit (Δ)</th>
+                    <th>Current (Δ)</th>
+                    <th>Remaining / Qty</th>
+                    <th>Total (Δ)</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(market?.openOrders ?? []).map((o) => {
+                    const a = market?.assets.find((x) => x.symbol === o.symbol);
+                    const spot = Number(a?.current_price ?? 0);
+                    return (
+                      <tr key={o.id}>
+                        <td className="mono">#{o.numeric_order_id}</td>
+                        <td className="mono" style={{ fontWeight: 700 }}>{o.symbol}</td>
+                        <td className={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</td>
+                        <td className="mono">Δ{Number(o.price).toFixed(2)}</td>
+                        <td className="mono">Δ{spot.toFixed(2)}</td>
+                        <td className="mono">{Number(o.remaining).toFixed(2)} / {Number(o.quantity).toFixed(2)}</td>
+                        <td className="mono">Δ{(Number(o.price) * Number(o.remaining)).toFixed(2)}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={async () => {
+                              try {
+                                await apiCancelExchangeOrder(o.numeric_order_id);
+                                flash('ok', `Cancelled order #${o.numeric_order_id}.`);
+                                await loadMarket();
+                              } catch (err) {
+                                flash('err', err instanceof Error ? err.message : 'Failed to cancel order.');
+                              }
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {(!market?.openOrders?.length) && (
+                    <tr><td colSpan={8} className="muted">No pending limit orders.</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>

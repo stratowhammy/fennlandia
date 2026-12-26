@@ -1549,6 +1549,41 @@ export async function runDailySettlement(dbOrClient: DbClient | DatabaseSync) {
   });
 }
 
+export function computeAvgEntryPrices(
+  trades: Array<{ symbol: string; side: string; quantity: number; unit_price_delta: number }>
+): Record<string, number> {
+  const state: Record<string, { qty: number; cost: number }> = {};
+  for (const t of trades) {
+    const sym = String(t.symbol);
+    const side = String(t.side).toLowerCase();
+    const qty = Number(t.quantity) || 0;
+    const price = Number(t.unit_price_delta) || 0;
+    if (qty <= 0 || price <= 0) continue;
+    if (!state[sym]) state[sym] = { qty: 0, cost: 0 };
+    const pos = state[sym];
+    if (side === 'buy') {
+      pos.cost += qty * price;
+      pos.qty += qty;
+    } else if (side === 'sell' && pos.qty > 0) {
+      const avg = pos.cost / pos.qty;
+      const sellQty = Math.min(pos.qty, qty);
+      pos.cost -= sellQty * avg;
+      pos.qty -= sellQty;
+      if (pos.qty <= 1e-8) {
+        pos.qty = 0;
+        pos.cost = 0;
+      }
+    }
+  }
+  const result: Record<string, number> = {};
+  for (const [sym, pos] of Object.entries(state)) {
+    if (pos.qty > 1e-8) {
+      result[sym] = round4(pos.cost / pos.qty);
+    }
+  }
+  return result;
+}
+
 export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, accountNumber?: string) {
   const db = asDbClient(dbOrClient);
   const cfg = await db.get<SimConfigRow>("SELECT * FROM sim_config WHERE id = 'main'");
@@ -1574,6 +1609,7 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
   let ohmUnlocks: Array<Record<string, unknown>> = [];
   let openOrders: Array<Record<string, unknown>> = [];
   let myTrades: Array<Record<string, unknown>> = [];
+  let avgEntryPrices: Record<string, number> = {};
   if (accountNumber) {
     await ensureUnifiedDeltaSynced(db, accountNumber);
     const bRows = await db.all<{ symbol: string; balance: number; staked_balance: number; escrowed_balance: number }>(
@@ -1603,6 +1639,16 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
       'SELECT id, symbol, side, quantity, unit_price_delta, gross_delta, entry_tax_delta, protocol_fee_amount, protocol_fee_symbol, created_at FROM sim_trades WHERE account_number = ? ORDER BY created_at DESC LIMIT 50',
       accountNumber
     );
+    const allTradesForAvg = await db.all<{
+      symbol: string;
+      side: string;
+      quantity: number;
+      unit_price_delta: number;
+    }>(
+      'SELECT symbol, side, quantity, unit_price_delta FROM sim_trades WHERE account_number = ? ORDER BY created_at ASC',
+      accountNumber
+    );
+    avgEntryPrices = computeAvgEntryPrices(allTradesForAvg);
   }
 
   // Merge real student trades with ambient live prints (ambient prints never touch sim_trades)
@@ -1644,6 +1690,7 @@ export async function getMarketOverview(dbOrClient: DbClient | DatabaseSync, acc
     ohmUnlocks,
     openOrders,
     myTrades,
+    avgEntryPrices,
     recentTrades: mergedTrades,
   };
 }

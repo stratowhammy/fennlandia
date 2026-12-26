@@ -504,3 +504,42 @@
   animation: fennFlashDown 0.65s ease-out;
   border-radius: 4px;
 }
+
+.fenn-exchange-root .tv-chart-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 7px 12px;
+  background: #131722;
+  border-bottom: 1px solid rgba(36, 43, 61, 0.7);
+  font-size: 12px;
+}
+.fenn-exchange-root .tv-chart-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.fenn-exchange-root .tv-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.fenn-exchange-root .tv-live-dot.live {
+  background: var(--green);
+  box-shadow: 0 0 6px rgba(22, 199, 132, 0.7);
+}
+.fenn-exchange-root .tv-live-dot.paused {
+  background: var(--amber);
+}
+.fenn-exchange-root .tv-chart-metrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.fenn-exchange-root .tv-ohlc {
+  padding-left: 4px;
+}

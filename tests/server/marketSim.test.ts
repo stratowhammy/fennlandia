@@ -5,6 +5,7 @@ import { createApp } from '../../server/app';
 import { closeDatabase, createDatabase } from '../../server/db';
 import {
   calculateNextAssetPrice,
+  computeAvgEntryPrices,
   computeSentimentTick,
   computeTrafficTick,
   estimatePrvTransferWait,
@@ -484,5 +485,18 @@ describe('Fennlandia 0xExchange & Market Simulator Engine', () => {
     const bronzeBal = Number(finalMkt.data.balances.BRONZE?.balance ?? 0);
     expect(bronzeBal).toBeCloseTo(2, 2);
     expect(finalMkt.data.openOrders.length).toBe(0);
+    expect(finalMkt.data.avgEntryPrices?.BRONZE).toBeCloseTo(limPrice, 2);
+  });
+
+  it('computes weighted average entry prices across buys and partial/full sells', () => {
+    const avg = computeAvgEntryPrices([
+      { symbol: 'GOLD', side: 'buy', quantity: 10, unit_price_delta: 100 },
+      { symbol: 'GOLD', side: 'buy', quantity: 10, unit_price_delta: 120 },
+      { symbol: 'GOLD', side: 'sell', quantity: 5, unit_price_delta: 130 },
+      { symbol: 'SILVER', side: 'buy', quantity: 4, unit_price_delta: 25 },
+      { symbol: 'SILVER', side: 'sell', quantity: 4, unit_price_delta: 30 },
+    ]);
+    expect(avg.GOLD).toBeCloseTo(110, 4);
+    expect(avg.SILVER).toBeUndefined();
   });
 });
