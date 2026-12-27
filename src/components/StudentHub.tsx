@@ -11,7 +11,9 @@ import {
   Landmark,
   LineChart,
   LogOut,
+  Map as MapIcon,
   Shapes,
+  ShieldAlert,
   ShoppingBag,
   Sigma,
   TrendingUp,
@@ -36,6 +38,8 @@ interface StudentHubProps {
   onOpenMarket: () => void;
   onOpenBanking: () => void;
   onOpenExchange: () => void;
+  onOpenWorldMap: () => void;
+  onOpenPolice?: () => void;
   onOpenChangePassword: () => void;
   onLogout: () => void;
 }
@@ -66,6 +70,8 @@ export const StudentHub: React.FC<StudentHubProps> = ({
   onOpenMarket,
   onOpenBanking,
   onOpenExchange,
+  onOpenWorldMap,
+  onOpenPolice,
   onOpenChangePassword,
   onLogout,
 }) => {
@@ -152,6 +158,24 @@ export const StudentHub: React.FC<StudentHubProps> = ({
             </button>
             <button
               type="button"
+              onClick={onOpenWorldMap}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-xs font-bold cursor-pointer"
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+              World Map
+            </button>
+            {user.isPolice && onOpenPolice && (
+              <button
+                type="button"
+                onClick={onOpenPolice}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-bold cursor-pointer"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                Police Dashboard
+              </button>
+            )}
+            <button
+              type="button"
               onClick={onOpenMarket}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold cursor-pointer"
             >
@@ -197,6 +221,26 @@ export const StudentHub: React.FC<StudentHubProps> = ({
       </header>
 
       <main className="max-w-[1200px] w-full mx-auto p-5 space-y-6">
+        {user.activeFreeze && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2 font-bold">
+              <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>
+                Your funds are frozen until {new Date(user.activeFreeze.expiresAt).toLocaleString()}.
+                You cannot spend, buy, trade, or transfer funds while frozen.
+                {user.activeFreeze.penaltyDelta > 0
+                  ? ` Assessed penalty: Δ${user.activeFreeze.penaltyDelta.toFixed(2)}.`
+                  : ''}
+              </span>
+            </div>
+            {user.activeFreeze.reason && (
+              <span className="text-[11px] text-rose-700">Note: {user.activeFreeze.reason}</span>
+            )}
+          </div>
+        )}
         {backupNotice && (
           <div
             role="status"

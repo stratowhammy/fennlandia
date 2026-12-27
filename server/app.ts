@@ -58,6 +58,14 @@ import {
 import { createSetRoomManager, type SetRoomMode } from './setRooms';
 import { getUserBankerAssignments } from './banking';
 import { mountBankingAndSimRoutes } from './bankingRoutes';
+import { mountWorldMapRoutes } from './worldMapRoutes';
+import { mountGovernanceRoutes } from './governanceRoutes';
+import {
+  assertFundsNotFrozen,
+  getActiveFreezeForUser,
+  getMayorRegionId,
+  getUserPoliceClassIds,
+} from './police';
 
 interface UserRow {
   account_number: string;
@@ -77,6 +85,7 @@ interface ClassRow {
   id: string;
   name: string;
   teacher_account_number: string;
+  police_account_number?: string | null;
   enabled_apps_json: string;
   created_at: string;
   notes_expires_at: string | null;
@@ -148,6 +157,9 @@ async function sanitizeUser(db: DbClient, user: UserRow) {
       teacherAccountNumber = cls.teacher_account_number;
     }
   }
+  const policeClassIds = await getUserPoliceClassIds(db, user.account_number);
+  const mayorRegionId = user.role === 'mayor' ? await getMayorRegionId(db, user.account_number) : null;
+  const activeFreeze = await getActiveFreezeForUser(db, user.account_number);
   return {
     accountNumber: user.account_number,
     role: user.role,
@@ -158,6 +170,10 @@ async function sanitizeUser(db: DbClient, user: UserRow) {
     marginEnabled: Boolean((user as UserRow & { margin_enabled?: number | boolean }).margin_enabled),
     isBanker: (await getUserBankerAssignments(db, user.account_number)).length > 0,
     bankerBanks: await getUserBankerAssignments(db, user.account_number),
+    isPolice: policeClassIds.length > 0,
+    policeClassIds,
+    mayorRegionId,
+    activeFreeze,
     platformPoints: user.platform_points,
     wallets: await getWallets(db, user.account_number),
     ecHoldings: await ensureUserHoldings(db, user.account_number),
@@ -176,7 +192,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
   const app = express();
   const defaultJsonParser = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/submissions/pdf') return next();
+    if (req.path === '/api/submissions/pdf' || req.path === '/api/world/admin/backups/restore-upload') return next();
     return defaultJsonParser(req, res, next);
   });
   const setRooms = createSetRoomManager(db);
@@ -439,6 +455,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         id: c.id,
         name: c.name,
         teacherAccountNumber: c.teacher_account_number,
+        policeAccountNumber: c.police_account_number ?? c.teacher_account_number,
         enabledApps: parseAppList(c.enabled_apps_json),
         studentCount: Number(cnt?.c ?? 0),
         createdAt: c.created_at,
@@ -467,10 +484,11 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
     const notesExpiresAt = addMonthsIso(now, 6);
     const classId = `cls-${crypto.randomBytes(6).toString('hex')}`;
     await db.run(
-      `INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived, archived_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 0, NULL)`,
+      `INSERT INTO classes (id, name, teacher_account_number, police_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived, archived_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, NULL)`,
       classId,
       name,
+      req.user!.account_number,
       req.user!.account_number,
       JSON.stringify(enabledApps),
       now,
@@ -501,6 +519,7 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
         id: classId,
         name,
         teacherAccountNumber: req.user!.account_number,
+        policeAccountNumber: req.user!.account_number,
         enabledApps,
         studentCount: createdAccounts.length,
         createdAt: now,
@@ -840,8 +859,8 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
       res.status(403).json({ error: 'Cannot delete this account.' });
       return;
     }
-    if (student.role === 'admin') {
-      res.status(400).json({ error: 'Cannot delete admin accounts.' });
+    if (student.role === 'admin' || student.role === 'mayor') {
+      res.status(400).json({ error: 'Cannot delete admin or mayor accounts.' });
       return;
     }
     await db.run('DELETE FROM users WHERE account_number = ?', num);
@@ -1115,6 +1134,12 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
   });
 
   app.post('/api/store/redeem/:itemId', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
+    try {
+      await assertFundsNotFrozen(db, req.user!.account_number);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Funds are frozen.' });
+      return;
+    }
     await tickAuctions(db);
     const student = req.user!;
     const item = await db.get<{
@@ -1471,6 +1496,12 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
   });
 
   app.post('/api/market/auctions/:id/bid', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
+    try {
+      await assertFundsNotFrozen(db, req.user!.account_number);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Funds are frozen.' });
+      return;
+    }
     await tickAuctions(db);
     const auctionId = String(req.params.id);
     const currencyCode = String(req.body?.currencyCode ?? '');
@@ -1611,6 +1642,12 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
   });
 
   app.post('/api/market/allotments/:id/buy', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
+    try {
+      await assertFundsNotFrozen(db, req.user!.account_number);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Funds are frozen.' });
+      return;
+    }
     const qty = Number(req.body?.quantity);
     const currencyCode = String(req.body?.currencyCode ?? 'delta');
     if (!isValidCurrencyCode(currencyCode)) {
@@ -2657,6 +2694,8 @@ export function createApp(dbOrSqlite: DbClient | DatabaseSync) {
   });
 
   mountBankingAndSimRoutes(app, db, requireAuth, requireRole);
+  mountWorldMapRoutes(app, db, requireAuth, requireRole);
+  mountGovernanceRoutes(app, db, requireAuth, requireRole);
 
   return app;
 }

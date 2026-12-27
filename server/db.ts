@@ -9,11 +9,21 @@ import {
   seedBankingAndSimAsync,
   seedBankingAndSimSync,
 } from './bankingSchema';
+import {
+  buildWorldMapDDL,
+  seedWorldMapAsync,
+  seedWorldMapSync,
+} from './worldMapSchema';
+import {
+  buildGovernanceDDL,
+  seedGovernanceAsync,
+  seedGovernanceSync,
+} from './governanceSchema';
 
 const requireNode = createRequire(import.meta.url);
 const { DatabaseSync: DatabaseSyncCtor } = requireNode('node:sqlite') as typeof import('node:sqlite');
 
-export type UserRole = 'admin' | 'teacher' | 'student';
+export type UserRole = 'admin' | 'teacher' | 'student' | 'mayor';
 export type AppId =
   | 'financial-algebra'
   | 'algebra2-practice'
@@ -374,11 +384,12 @@ function initSchema(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       account_number TEXT PRIMARY KEY,
-      role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student')),
+      role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student', 'mayor')),
       password_hash TEXT NOT NULL,
       initial_password TEXT,
       class_id TEXT,
       primary_bank_id TEXT,
+      margin_enabled INTEGER NOT NULL DEFAULT 0,
       platform_points INTEGER NOT NULL DEFAULT 0,
       created_by TEXT,
       created_at TEXT NOT NULL,
@@ -398,6 +409,7 @@ function initSchema(db: DatabaseSync) {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      police_account_number TEXT,
       enabled_apps_json TEXT NOT NULL,
       created_at TEXT NOT NULL,
       notes_expires_at TEXT,
@@ -590,6 +602,8 @@ function initSchema(db: DatabaseSync) {
     );
   `);
   db.exec(buildBankingAndSimDDL('sqlite'));
+  db.exec(buildWorldMapDDL('sqlite'));
+  db.exec(buildGovernanceDDL('sqlite'));
 }
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
@@ -630,8 +644,12 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
     { table: 'sim_open_orders', column: 'position_side', sql: 'ALTER TABLE sim_open_orders ADD COLUMN position_side TEXT;' },
     { table: 'sim_open_orders', column: 'take_profit_price', sql: 'ALTER TABLE sim_open_orders ADD COLUMN take_profit_price REAL;' },
     { table: 'sim_open_orders', column: 'stop_loss_price', sql: 'ALTER TABLE sim_open_orders ADD COLUMN stop_loss_price REAL;' },
+    { table: 'world_properties', column: 'custom_price_locked', sql: 'ALTER TABLE world_properties ADD COLUMN custom_price_locked INTEGER NOT NULL DEFAULT 0;' },
+    { table: 'classes', column: 'police_account_number', sql: 'ALTER TABLE classes ADD COLUMN police_account_number TEXT;' },
+    { table: 'world_regions', column: 'mayor_account', sql: 'ALTER TABLE world_regions ADD COLUMN mayor_account TEXT;' },
   ].filter((m) => !hasColumn(db, m.table, m.column));
 
+  const needsUsersMayorRebuild = !getTableSql('users').includes("'mayor'");
   const needsWalletRebuild = !getTableSql('user_wallets').includes("'sigma'");
   const needsRatesRebuild = !getTableSql('currency_rates').includes("'sigma'");
   const fkInfo = db.prepare('PRAGMA foreign_key_list(ec_bids)').all() as Array<{ table: string }>;
@@ -641,6 +659,7 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
 
   const anyMigrationNeeded =
     missingColumns.length > 0 ||
+    needsUsersMayorRebuild ||
     needsWalletRebuild ||
     needsRatesRebuild ||
     needsBidsRebuild ||
@@ -779,6 +798,40 @@ function migrateSchema(db: DatabaseSync, existingFilePath: string | null) {
   if (!hasColumn(db, 'pdf_submissions', 'ocr_text')) {
     db.exec("ALTER TABLE pdf_submissions ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''");
   }
+
+  if (needsUsersMayorRebuild) {
+    runTableRebuild(db, `
+      CREATE TABLE users_new (
+        account_number TEXT PRIMARY KEY,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student', 'mayor')),
+        password_hash TEXT NOT NULL,
+        initial_password TEXT,
+        class_id TEXT,
+        primary_bank_id TEXT,
+        margin_enabled INTEGER NOT NULL DEFAULT 0,
+        platform_points INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        password_changed_at TEXT,
+        last_login_at TEXT,
+        login_count INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO users_new (
+        account_number, role, password_hash, initial_password, class_id,
+        primary_bank_id, margin_enabled, platform_points, created_by, created_at,
+        password_changed_at, last_login_at, login_count
+      )
+      SELECT
+        account_number, role, password_hash, initial_password, class_id,
+        primary_bank_id, margin_enabled, platform_points, created_by, created_at,
+        password_changed_at, last_login_at, login_count
+      FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_new RENAME TO users;
+    `);
+  }
+
+  db.exec('UPDATE classes SET police_account_number = teacher_account_number WHERE police_account_number IS NULL;');
 }
 
 function seedDefaults(db: DatabaseSync) {
@@ -846,11 +899,12 @@ function seedDefaults(db: DatabaseSync) {
     insertUser.run('800001', 'teacher', hashPassword('Teach2026'), 'Teach2026', null, '900001', now);
 
     db.prepare(`
-      INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived)
-      VALUES (?, ?, ?, ?, ?, ?, 1, 0)
+      INSERT INTO classes (id, name, teacher_account_number, police_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0)
     `).run(
       'cls-starter-1',
       'Period 1 — Financial Algebra',
+      '800001',
       '800001',
       JSON.stringify(ALL_APP_IDS),
       now,
@@ -874,17 +928,20 @@ function seedDefaults(db: DatabaseSync) {
   }
 
   seedBankingAndSimSync(db, APP_CATALOG, ALL_CURRENCY_CODES);
+  seedWorldMapSync(db);
+  seedGovernanceSync(db, hashPassword);
 }
 
 async function initPostgresSchema(db: DbClient): Promise<void> {
   await db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       account_number TEXT PRIMARY KEY,
-      role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student')),
+      role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student', 'mayor')),
       password_hash TEXT NOT NULL,
       initial_password TEXT,
       class_id TEXT,
       primary_bank_id TEXT,
+      margin_enabled INTEGER NOT NULL DEFAULT 0,
       platform_points INTEGER NOT NULL DEFAULT 0,
       created_by TEXT,
       created_at TEXT NOT NULL,
@@ -904,6 +961,7 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       teacher_account_number TEXT NOT NULL REFERENCES users(account_number) ON DELETE CASCADE,
+      police_account_number TEXT,
       enabled_apps_json TEXT NOT NULL,
       created_at TEXT NOT NULL,
       notes_expires_at TEXT,
@@ -1093,6 +1151,8 @@ async function initPostgresSchema(db: DbClient): Promise<void> {
     );
   `);
   await db.exec(buildBankingAndSimDDL('postgres'));
+  await db.exec(buildWorldMapDDL('postgres'));
+  await db.exec(buildGovernanceDDL('postgres'));
 }
 
 async function migratePostgresSchema(db: DbClient): Promise<void> {
@@ -1115,6 +1175,12 @@ async function migratePostgresSchema(db: DbClient): Promise<void> {
     ALTER TABLE classes ADD COLUMN IF NOT EXISTS archived INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE classes ADD COLUMN IF NOT EXISTS archived_at TEXT;
     ALTER TABLE pdf_submissions ADD COLUMN IF NOT EXISTS ocr_text TEXT NOT NULL DEFAULT '';
+    ALTER TABLE world_properties ADD COLUMN IF NOT EXISTS custom_price_locked INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE classes ADD COLUMN IF NOT EXISTS police_account_number TEXT;
+    ALTER TABLE world_regions ADD COLUMN IF NOT EXISTS mayor_account TEXT;
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'teacher', 'student', 'mayor'));
+    UPDATE classes SET police_account_number = teacher_account_number WHERE police_account_number IS NULL;
   `);
 
   const unscheduled = await db.all<{ id: string; created_at: string }>(
@@ -1231,10 +1297,11 @@ async function seedDefaultsAsync(db: DbClient): Promise<void> {
     );
 
     await db.run(
-      `INSERT INTO classes (id, name, teacher_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 0)`,
+      `INSERT INTO classes (id, name, teacher_account_number, police_account_number, enabled_apps_json, created_at, notes_expires_at, notes_expiration_enabled, archived)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0)`,
       'cls-starter-1',
       'Period 1 — Financial Algebra',
+      '800001',
       '800001',
       JSON.stringify(ALL_APP_IDS),
       now,
@@ -1284,6 +1351,8 @@ async function seedDefaultsAsync(db: DbClient): Promise<void> {
   }
 
   await seedBankingAndSimAsync(db, APP_CATALOG, ALL_CURRENCY_CODES);
+  await seedWorldMapAsync(db);
+  await seedGovernanceAsync(db, hashPassword);
 }
 
 export async function generateUniqueNumericAccount(

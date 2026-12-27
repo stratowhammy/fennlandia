@@ -11,6 +11,7 @@ import {
   NATIONAL_RESERVE_BANK_ID,
   type MetalCurrency,
 } from './bankingSchema';
+import { assertFundsNotFrozen } from './police';
 import type { DatabaseSync } from 'node:sqlite';
 
 Decimal.set({ rounding: Decimal.ROUND_HALF_UP });
@@ -1306,6 +1307,7 @@ export async function processPaperWithdrawal(
     throw new Error('Physical coins stay permanently in the bank vault. Only paper bills representing physical coinage may be withdrawn.');
   }
   const db = asDbClient(dbOrClient);
+  await assertFundsNotFrozen(db, params.customerAccount);
   const now = new Date().toISOString();
 
   return db.transaction(async (tx) => {
@@ -1946,6 +1948,9 @@ export async function repayLoan(
       remaining_balance: number;
       status: string;
     }>('SELECT * FROM bank_loans WHERE id = ? AND bank_id = ?', params.loanId, params.bankId);
+    if (loan) {
+      await assertFundsNotFrozen(tx, loan.borrower_account);
+    }
     if (!loan || loan.status !== 'ACTIVE') throw new Error('Active loan not found.');
 
     const interestDue = new Decimal(loan.accrued_interest);

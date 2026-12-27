@@ -8,6 +8,7 @@ import {
   isMetalCurrency,
   syncExchangeDeltaToOverallAccount,
 } from './banking';
+import { assertFundsNotFrozen } from './police';
 import { SimpleOrderBook, roundToStep, type BookOrder, type OrderBookAssetConfig } from './orderBook';
 
 interface AmbientTradePrint {
@@ -348,6 +349,7 @@ export async function placeExchangeOrder(
   }
 ) {
   const db = asDbClient(dbOrClient);
+  await assertFundsNotFrozen(db, params.accountNumber);
   const qty = new Decimal(params.quantity);
   if (qty.lte(0)) throw new Error('Order quantity must be positive.');
 
@@ -1373,6 +1375,7 @@ export async function executeSpotTrade(
   }
 ) {
   const db = asDbClient(dbOrClient);
+  await assertFundsNotFrozen(db, params.accountNumber);
   const qty = new Decimal(params.quantity);
   if (qty.lte(0)) throw new Error('Trade quantity must be greater than zero.');
 
@@ -1529,6 +1532,7 @@ export async function bridgeBankMetalToExchange(
   }
 ) {
   const db = asDbClient(dbOrClient);
+  await assertFundsNotFrozen(db, params.accountNumber);
   const amt = new Decimal(params.amount);
   if (amt.lte(0)) throw new Error('Transfer amount must be positive.');
   const upper = params.currencyCode.toUpperCase();
@@ -1640,6 +1644,7 @@ export async function submitPrvTransfer(
   }
 ) {
   const db = asDbClient(dbOrClient);
+  await assertFundsNotFrozen(db, params.senderAccount);
   const amt = new Decimal(params.amount);
   if (amt.lte(0)) throw new Error('Transfer amount must be positive.');
   if (params.senderAccount === params.recipientAccount) {
@@ -1750,6 +1755,7 @@ export async function submitPrvTransfer(
 
 export async function stakeOhm(dbOrClient: DbClient | DatabaseSync, accountNumber: string, amount: number) {
   const db = asDbClient(dbOrClient);
+  await assertFundsNotFrozen(db, accountNumber);
   const amt = new Decimal(amount);
   if (amt.lte(0)) throw new Error('Stake amount must be positive.');
   const now = new Date().toISOString();
@@ -1802,6 +1808,7 @@ export async function elmMerchantPay(
   params: { accountNumber: string; amount: number; itemLabel: string }
 ) {
   const db = asDbClient(dbOrClient);
+  await assertFundsNotFrozen(db, params.accountNumber);
   const amt = new Decimal(params.amount);
   if (amt.lte(0)) throw new Error('Payment amount must be positive.');
   const cfg = await db.get<SimConfigRow>("SELECT * FROM sim_config WHERE id = 'main'");

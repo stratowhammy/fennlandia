@@ -10,9 +10,11 @@ import {
   KeyRound,
   Landmark,
   LogOut,
+  Map as MapIcon,
   Plus,
   RefreshCw,
   Settings,
+  ShieldAlert,
   ShoppingBag,
   Trash2,
   UserPlus,
@@ -40,6 +42,7 @@ import {
   apiListTeachers,
   apiResetAccountPassword,
   apiResolveRedemption,
+  apiSetClassPolice,
   apiSetUserAppOverride,
   apiSettleAuction,
   apiUpdateClassApps,
@@ -90,6 +93,8 @@ import { computeAccountSummaryStats, formatDuration } from '../state/accounts';
 import { normalizeModuleProgress, normalizeSimulatorState, type SimulatorState } from '../state/store';
 import { TeacherPaperWorkPanel } from './TeacherPaperWorkPanel';
 import { StaffBankingPanel } from './StaffBankingPanel';
+import { WorldMapApp } from './WorldMapApp';
+import { PoliceDashboard } from './PoliceDashboard';
 
 import type { StaffTab } from '../utils/appRouter';
 
@@ -459,6 +464,8 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               { id: 'store' as const, label: 'Classroom Store', icon: ShoppingBag },
               { id: 'auctions' as const, label: 'Extra Credit Auctions', icon: Gavel },
               { id: 'banking' as const, label: 'Banks & Market Sim', icon: Landmark },
+              { id: 'worldmap' as const, label: 'World Map Editor', icon: MapIcon },
+              { id: 'police' as const, label: 'Police & Enforcement', icon: ShieldAlert },
               { id: 'answerKeys' as const, label: 'Answer Keys', icon: FileSearch },
               ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin Settings', icon: Settings }] : []),
             ].map(({ id, label, icon: Icon }) => (
@@ -663,6 +670,48 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 </div>
               )}
 
+              {/* Class Police Officer Assignment */}
+              {selectedClass && (
+                <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs text-rose-900">
+                    <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+                    <div>
+                      <span className="font-bold">Class Police Officer: </span>
+                      <span className="text-rose-800">
+                        Defaults to the class teacher. You can assign any student to receive incident flags and freeze accounts (up to 3 days).
+                      </span>
+                    </div>
+                  </div>
+                  <select
+                    value={selectedClass.policeAccountNumber ?? selectedClass.teacherAccountNumber}
+                    onChange={async (e) => {
+                      const nextAcct = e.target.value;
+                      try {
+                        await apiSetClassPolice(selectedClass.id, nextAcct);
+                        await loadClasses(selectedClass.id);
+                        flash(
+                          nextAcct === selectedClass.teacherAccountNumber
+                            ? `Assigned Teacher #${nextAcct} as Police Officer.`
+                            : `Assigned Student #${nextAcct} as Police Officer.`
+                        );
+                      } catch (err) {
+                        flash(err instanceof Error ? err.message : 'Could not update Police Officer.');
+                      }
+                    }}
+                    className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900"
+                  >
+                    <option value={selectedClass.teacherAccountNumber}>
+                      Teacher #{selectedClass.teacherAccountNumber} (Default)
+                    </option>
+                    {classStudents.map((st) => (
+                      <option key={st.accountNumber} value={st.accountNumber}>
+                        Student #{st.accountNumber}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Student Table with Per-Student App Overrides */}
               <div className="overflow-x-auto">
                 {classStudents.length === 0 ? (
@@ -688,7 +737,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                       {classStudents.map((st) => (
                         <tr key={st.accountNumber} className="hover:bg-slate-50">
                           <td className="p-2 border border-slate-200 font-mono font-bold text-slate-900">
-                            {st.accountNumber}
+                            <span className="inline-flex items-center gap-1.5">
+                              {st.accountNumber}
+                              {selectedClass?.policeAccountNumber === st.accountNumber && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 text-[9px] font-sans font-bold uppercase">
+                                  Police
+                                </span>
+                              )}
+                            </span>
                           </td>
                           <td className="p-2 border border-slate-200 font-mono">
                             {st.passwordChanged ? (
@@ -1650,6 +1706,16 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               </div>
             </div>
           </section>
+        )}
+
+        {/* TAB: WORLD MAP EDITOR */}
+        {activeTab === 'worldmap' && (
+          <WorldMapApp user={user} mode={isAdmin ? 'admin' : 'student'} />
+        )}
+
+        {/* TAB: POLICE & ENFORCEMENT */}
+        {activeTab === 'police' && (
+          <PoliceDashboard user={user} />
         )}
 
         {/* TAB 5: ADMIN-ONLY CONTROLS */}

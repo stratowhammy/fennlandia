@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'teacher' | 'student';
+export type UserRole = 'admin' | 'teacher' | 'student' | 'mayor';
 export type AppId =
   | 'financial-algebra'
   | 'algebra2-practice'
@@ -58,6 +58,24 @@ export interface PlatformUser {
   marginEnabled?: boolean;
   isBanker?: boolean;
   bankerBanks?: Array<{ bankId: string; bankName: string; shortCode: string }>;
+  isPolice?: boolean;
+  policeClassIds?: string[];
+  mayorRegionId?: string | null;
+  activeFreeze?: {
+    id: string;
+    incidentId: string;
+    targetAccount: string;
+    regionId: string | null;
+    frozenBy: string;
+    reason: string;
+    initialDays: number;
+    extensionDays: number;
+    totalDays: number;
+    startedAt: string;
+    expiresAt: string;
+    penaltyDelta: number;
+    status: 'ACTIVE' | 'UNFROZEN' | 'EXPIRED';
+  } | null;
   platformPoints: number;
   wallets: Record<CurrencyCode, number>;
   ecHoldings: UserEcHoldings;
@@ -74,6 +92,7 @@ export interface ClassroomSummary {
   id: string;
   name: string;
   teacherAccountNumber: string;
+  policeAccountNumber?: string | null;
   enabledApps: AppId[];
   studentCount: number;
   createdAt: string;
@@ -821,3 +840,9 @@ export const apiDeleteSubmission = (submissionId: string) =>
   apiFetch<{ ok: boolean }>(`/api/submissions/${encodeURIComponent(submissionId)}`, {
     method: 'DELETE',
   });
+
+export const apiSetClassPolice = (classId: string, accountNumber: string | null) =>
+  apiFetch<{ ok: boolean; classId: string; policeAccountNumber: string }>(
+    `/api/classes/${encodeURIComponent(classId)}/police`,
+    { method: 'PUT', body: JSON.stringify({ accountNumber }) }
+  );

@@ -19,6 +19,8 @@ import { SetGameApp } from './apps/setgame/SetGameApp';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { BankingPortal } from './components/BankingPortal';
 import { MarketExchange } from './components/MarketExchange';
+import { WorldMapApp } from './components/WorldMapApp';
+import { PoliceDashboard } from './components/PoliceDashboard';
 import { CheckpointDossier } from './components/CheckpointDossier';
 import { ExtraCreditMarket } from './components/ExtraCreditMarket';
 import { FormulaPlaybook } from './components/FormulaPlaybook';
@@ -59,6 +61,9 @@ const ALL_APP_ID_SET = new Set<string>([
 ]);
 
 function sanitizeInitialRoute(raw: AppRoute, u: PlatformUser): AppRoute {
+  if (u.role === 'mayor') {
+    return raw.view === 'worldmap' ? { view: 'worldmap' } : { view: 'police' };
+  }
   if (u.role === 'teacher' || u.role === 'admin') {
     return raw.view === 'banking'
       ? { view: 'banking', bankingTab: raw.bankingTab ?? 'banker' }
@@ -236,9 +241,11 @@ export const App: React.FC = () => {
     setUser(loggedInUser);
     setApps(catalog);
     const initial: AppRoute =
-      loggedInUser.role === 'teacher' || loggedInUser.role === 'admin'
-        ? { view: 'hub', staffTab: 'classes' }
-        : { view: 'hub' };
+      loggedInUser.role === 'mayor'
+        ? { view: 'police' }
+        : loggedInUser.role === 'teacher' || loggedInUser.role === 'admin'
+          ? { view: 'hub', staffTab: 'classes' }
+          : { view: 'hub' };
     historyDepthRef.current = 0;
     routeStackRef.current = [initial];
     setRoute(initial);
@@ -328,6 +335,80 @@ export const App: React.FC = () => {
     return <PlatformLogin key={loginMountKey} onLogin={handleLogin} />;
   }
 
+  // Mayor Console (Regional Governance & Freeze Extensions)
+  if (user.role === 'mayor') {
+    const mayorTab = studentView === 'worldmap' ? 'worldmap' : 'police';
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] flex flex-col">
+        <header className="bg-slate-900 text-white px-4 py-3 border-b border-slate-800">
+          <div className="max-w-[1366px] mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-lg bg-violet-600 flex items-center justify-center font-black text-xs">
+                MYR
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-sm">Mayor Governance Console</span>
+                  <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px] font-mono text-violet-300">
+                    #{user.accountNumber}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Region: {user.mayorRegionId ?? 'Assigned Region'}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigateTo({ view: 'police' })}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  mayorTab === 'police' ? 'bg-white text-slate-900' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                Police &amp; Freeze Extensions
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo({ view: 'worldmap' })}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  mayorTab === 'worldmap' ? 'bg-white text-slate-900' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                World Map
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowChangePassword(true)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs cursor-pointer"
+              >
+                Password
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs cursor-pointer"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </header>
+        {mayorTab === 'worldmap' ? (
+          <WorldMapApp user={user} mode="student" onWalletsUpdated={handleWalletsUpdated} />
+        ) : (
+          <PoliceDashboard user={user} />
+        )}
+        {showChangePassword && (
+          <ChangePasswordModal
+            accountNumber={user.accountNumber}
+            onClose={() => setShowChangePassword(false)}
+          />
+        )}
+      </div>
+    );
+  }
+
   // Staff View (Teacher or Admin)
   if (user.role === 'teacher' || user.role === 'admin') {
     if (studentView === 'banking') {
@@ -385,6 +466,23 @@ export const App: React.FC = () => {
         onBack={navigateBackToHub}
       />
     );
+  }
+
+  // Student View: Regional World Map
+  if (studentView === 'worldmap') {
+    return (
+      <WorldMapApp
+        user={user}
+        mode="student"
+        onBack={navigateBackToHub}
+        onWalletsUpdated={handleWalletsUpdated}
+      />
+    );
+  }
+
+  // Student View: Police Dashboard (Assigned Student Officer)
+  if (studentView === 'police') {
+    return <PoliceDashboard user={user} onBack={navigateBackToHub} />;
   }
 
   // Student View: Store
@@ -602,6 +700,8 @@ export const App: React.FC = () => {
         onOpenMarket={() => navigateTo({ view: 'market' })}
         onOpenBanking={() => navigateTo({ view: 'banking', bankingTab: 'accounts' })}
         onOpenExchange={() => navigateTo({ view: 'exchange', exchangeTab: 'markets' })}
+        onOpenWorldMap={() => navigateTo({ view: 'worldmap' })}
+        onOpenPolice={user.isPolice ? () => navigateTo({ view: 'police' }) : undefined}
         onOpenChangePassword={() => setShowChangePassword(true)}
         onLogout={handleLogout}
       />
